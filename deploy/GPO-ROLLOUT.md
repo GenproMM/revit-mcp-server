@@ -12,7 +12,7 @@ Revit загружается с сетевой папки при каждом з
 
 | Проблема | Что будет в 2.0 без исправления |
 |---|---|
-| pyRevit работает на движке IronPython 2.7 (IPY2712) | Расширение загружается, но все изменения модели отказывают с ошибкой 401 |
+| pyRevit работает на движке IronPython 2.7 (`pyrevit env` пишет `IPY2712PR (2712)` или `DEFAULT (2712)`) | Расширение загружается, но все изменения модели отказывают с ошибкой 401 |
 | В настройках pyRevit нет `host = "127.0.0.1"` для Routes | Работает, но служба Revit доступна из сети, а статус показывает `degraded` |
 
 Плюс машины, где установщик не смог настроить автообновление: туда новая
@@ -22,9 +22,15 @@ Revit загружается с сетевой папки при каждом з
 
 При входе пользователя, **только если RevitMCP у него установлен и Revit закрыт**:
 
-1. Если pyRevit на движке IPY2712 — переключает на IPY342
-   (`pyrevit attach master 342 --attached`). Это стандартный движок парка; он
-   меняется для всех расширений pyRevit на этой машине.
+1. Если у Revit 2024 и новее движок IronPython 2.7 (число `2712` в скобках) —
+   переключает на IPY342 командой `pyrevit attach <клон> 342 <год>` отдельно
+   для каждого года. Revit 2023 и старше не трогает: RevitMCP там не работает,
+   а другим плагинам может быть нужен 2.7. Движок меняется для всех расширений
+   pyRevit в этой версии Revit.
+   Если pyRevit установлен **для всех пользователей** (строка `pyrevit env`
+   заканчивается на `AllUsers`, обычно `C:\Program Files\pyRevit-Master`),
+   переключить движок может только администратор: скрипт входа лишь запишет в
+   журнал точную команду. Как сделать это централизованно — раздел 3а.
 2. Если в разделе `[routes]` файла `%APPDATA%\pyRevit\pyRevit_config.ini` нет
    строки `host` — добавляет `host = "127.0.0.1"`, предварительно сохранив копию
    файла. Существующий `host` не меняет; если раздела `[routes]` нет, ничего не
@@ -80,6 +86,27 @@ Revit загружается с сетевой папки при каждом з
    Script Delay** = Enabled, 0 минут (политика компьютера, для машин этих
    пользователей).
 
+## 3а. Машины с pyRevit «для всех пользователей»
+
+Скрипт входа работает с правами пользователя и не может переключить движок у
+установки `AllUsers`. Для таких машин тот же скрипт запускается в режиме
+администратора `-EngineOnly`: только движок, без профиля пользователя и без
+обновления, журнал — `%ProgramData%\RevitMCP\gpo-prep.log`.
+
+- **Вручную на одной машине** — командная строка «от имени администратора»,
+  Revit закрыт:
+  `powershell -NoProfile -ExecutionPolicy Bypass -File "\\srv-dfs\BIM\06_RevitMCP\gpo\gpo-prep.ps1" -EngineOnly`
+  (сначала можно с ` -DryRun`).
+- **Через GPO** — отдельная политика на OU компьютеров: **Computer Configuration →
+  Policies → Windows Settings → Scripts (Startup/Shutdown) → Startup**, вкладка
+  **Scripts**, `powershell.exe` с параметрами
+  `-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "\\srv-dfs\BIM\06_RevitMCP\gpo\gpo-prep.ps1" -EngineOnly`.
+  Скрипт запуска выполняется от имени компьютера (SYSTEM), поэтому у учётной
+  записи компьютера должно быть право чтения папки `gpo\`.
+
+Режим `-EngineOnly` от имени SYSTEM на парке ещё не проверялся: сначала
+включите его на одной машине и посмотрите журнал и `pyrevit env`.
+
 ## 4. Как проверить
 
 На машине пользователя, после входа:
@@ -89,16 +116,19 @@ Revit загружается с сетевой папки при каждом з
 
   ```
   start: user ivanov, share \\srv-dfs\BIM\06_RevitMCP
-  engine: attach master 342 --attached, exit 0
-  engine: now IPY342
+  engine: Revit 2024 (DEFAULT 2712) -> pyrevit attach master 342 2024, exit 0
+  engine: Revit 2020 (DEFAULT 2712) left as is; RevitMCP needs Revit 2024+
+  engine: Revit 2024+ now on IPY342
   routes: added host = "127.0.0.1"; port = 48884; backup …
   update: ran \\srv-dfs\BIM\06_RevitMCP\install\update.cmd, exit 0
   done
   ```
 
-  На уже настроенной машине — `engine: ok (…)` и `routes: host already set; kept`.
+  На уже настроенной машине — `engine: Revit 2024 (IPY342 342) ok` и
+  `routes: host already set; kept`.
   `stop: Revit is running` — нормально, скрипт сработает при следующем входе.
-  `engine: STILL IPY2712` или строки `ERROR` — сообщите сопровождающему RevitMCP.
+  `needs an administrator: pyrevit attach … --allusers` — машина для раздела 3а.
+  `engine: STILL IronPython 2.7` или строки `ERROR` — сообщите сопровождающему RevitMCP.
 
 ## 5. Порядок раскатки 2.0
 
@@ -114,9 +144,9 @@ Revit загружается с сетевой папки при каждом з
 
 - **Отключить скрипт:** отвяжите GPO от OU. Уже сделанные изменения остаются.
 - **Вернуть движок** (только если старый движок нужен другому расширению):
-  при закрытом Revit выполнить
-  `"%APPDATA%\pyRevit-Master\bin\pyrevit.exe" attach master 2712 --attached`.
-  RevitMCP 2.0 на нём работать не будет.
+  при закрытом Revit выполнить `pyrevit attach <клон> 2712 <год>` (для
+  установки `AllUsers` — от администратора и с ` --allusers`). Клон и год — из
+  строки журнала. RevitMCP 2.0 на этом движке работать не будет.
 - **Вернуть настройки pyRevit:** при закрытом Revit заменить
   `%APPDATA%\pyRevit\pyRevit_config.ini` копией
   `%LOCALAPPDATA%\RevitMCP\pyRevit_config.before-gpo-<дата>.ini`.

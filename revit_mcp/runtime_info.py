@@ -96,8 +96,10 @@ def runtime_alerts(block):
             alerts.append(
                 "pyRevit runs this extension on Python {} ({}); RevitMCP needs IronPython 3 "
                 "(engine IPY342). Under this engine the shared secret is not read and every "
-                "mutation is refused. Close Revit, run `pyrevit attach master 342 --attached` "
-                "and start Revit again.".format(python.get("version"), python.get("implementation"))
+                "mutation is refused. Close Revit, run `pyrevit attach <clone> 342 <year>` "
+                "(clone and year from `pyrevit env`; as administrator with --allusers when "
+                "pyRevit is installed for all users) and start Revit again.".format(
+                    python.get("version"), python.get("implementation"))
             )
     except Exception:
         return []

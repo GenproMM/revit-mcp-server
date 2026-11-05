@@ -87,7 +87,7 @@ def test_operator_instruction_survives_chat_copy_and_covers_the_engine():
     assert "*" not in text
     for phrase in (r"\\srv-dfs\BIM\06_RevitMCP_pilot\install\install.cmd",
                    r"\RevitMCP-pilot-20261026-113138\ext", "extensions paths forget",
-                   "2б. Движок IronPython 2.7", "attach master 342 --attached",
+                   "2б. Движок IronPython 2.7", "DEFAULT (2712)", "pyrevit attach <клон> 342 <год> --allusers",
                    r"\\srv-dfs\BIM\06_RevitMCP_pilot\diag-secret.ps1"):
         assert phrase in text
     script = (ROOT / "deploy/diag-secret.ps1").read_bytes()

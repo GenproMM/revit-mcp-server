@@ -4,36 +4,54 @@
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File <path>\gpo-prep.ps1
 #
 # Only on a machine where RevitMCP is installed, and only while Revit is closed:
-#   1. pyRevit attached with IronPython 2.7 (IPY2712, IPY2712PR) -> pyrevit attach <clone> 342 --attached.
-#      Under IPY2712 the extension loads but never reads the shared secret, so every
-#      model change is refused with 401 server_not_configured.
+#   1. Every Revit 2024+ attachment on IronPython 2.7 -> pyrevit attach <clone> 342 <year>.
+#      The engine is read from the number in brackets: pyRevit prints it as
+#      "IPY2712PR (2712)" or as "DEFAULT (2712)". Under 2.7 the extension loads but
+#      never reads the shared secret, so every model change is refused with 401.
+#      Older Revit (2020-2023) is left alone: RevitMCP does not run there and other
+#      plugins may need 2.7. An attachment "for all users" (AllUsers) needs an
+#      administrator: as a user the script only logs the exact command.
 #   2. [routes] without host -> add host = "127.0.0.1" (and port = 48884 when absent),
 #      after a timestamped backup. An existing host is never changed; a missing
 #      [routes] section is only logged.
 #   3. Runs <ShareRoot>\install\update.cmd, but only when OUR extension is registered
 #      from that same share. A pilot user is never switched to the main payload.
 #
-# Everything is logged to %LOCALAPPDATA%\RevitMCP\gpo-prep.log. The script never
-# throws: a failed step is logged and the next one still runs. -DryRun logs the
-# decisions without changing anything. ASCII only: Windows PowerShell 5.1 reads a
-# BOM-less script as ANSI.
+# -EngineOnly is the administrator mode (a GPO computer startup script, or by hand
+# as admin): only step 1, AllUsers attachments included, no profile checks, log in
+# %ProgramData%\RevitMCP\gpo-prep.log.
+#
+# Otherwise everything is logged to %LOCALAPPDATA%\RevitMCP\gpo-prep.log. The script
+# never throws: a failed step is logged and the next one still runs. -DryRun logs
+# the decisions without changing anything. ASCII only: Windows PowerShell 5.1 reads
+# a BOM-less script as ANSI.
 
 param(
     [string]$ShareRoot = '\\srv-dfs\BIM\06_RevitMCP',
     [string]$PyRevit = '',
     [switch]$DryRun,
-    [switch]$SkipUpdate
+    [switch]$SkipUpdate,
+    [switch]$EngineOnly
 )
 
-$dest = Join-Path $env:LOCALAPPDATA 'RevitMCP'
+$MinRevitYear = 2024
+$dest = if ($EngineOnly) { Join-Path $env:ProgramData 'RevitMCP' } else { Join-Path $env:LOCALAPPDATA 'RevitMCP' }
 $logFile = Join-Path $dest 'gpo-prep.log'
 
 function Write-Log([string]$message) {
     try {
         if (-not (Test-Path -LiteralPath $dest)) { return }
         $stamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
-        Add-Content -LiteralPath $logFile -Value ('[' + $stamp + '] ' + $message) -Encoding UTF8
+        # UTF-8 without a BOM, so "type" in cmd shows a clean first line.
+        [IO.File]::AppendAllText($logFile, '[' + $stamp + '] ' + $message + "`r`n", (New-Object Text.UTF8Encoding($false)))
     } catch {}
+}
+
+function Test-Admin {
+    try {
+        $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+        return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    } catch { return $false }
 }
 
 function Get-OurPaths([string]$ini) {
@@ -45,21 +63,47 @@ function Get-OurPaths([string]$ini) {
     return @($paths | Where-Object { $_ -match '\\06_RevitMCP' })
 }
 
-function Repair-Engine([string]$exe) {
-    $lines = @(@(& $exe env) -match 'Engine:')
-    if ($lines.Count -eq 0) { Write-Log 'engine: pyrevit env reported no attachments; nothing changed'; return }
-    $old = @($lines | Where-Object { $_ -match 'Engine:\s{0,}IPY27' })
-    if ($old.Count -eq 0) { Write-Log ('engine: ok (' + ($lines -join ' / ').Trim() + ')'); return }
-    $clones = @($old | ForEach-Object { ($_ -split '\|')[0].Trim() } | Sort-Object -Unique)
-    foreach ($clone in $clones) {
-        if ($DryRun) { Write-Log ('engine: DRY RUN would attach ' + $clone + ' 342 --attached'); continue }
-        & $exe attach $clone 342 --attached | Out-Null
-        Write-Log ('engine: attach ' + $clone + ' 342 --attached, exit ' + $LASTEXITCODE)
+function Get-Attachments([string]$exe) {
+    # One object per "pyrevit env" attachment line; unparsable lines are logged and skipped.
+    foreach ($line in @(@(& $exe env) -match 'Engine:')) {
+        $engine = [regex]::Match($line, 'Engine:\s{0,}(\S+)\s{0,}\((\d+)\)')
+        $year = [regex]::Match($line, 'Product:\s{0,}"[^"]{0,}?(20\d\d)')
+        if (-not $engine.Success -or -not $year.Success) { Write-Log ('engine: cannot read line: ' + $line.Trim()); continue }
+        New-Object PSObject -Property @{
+            Clone    = ($line -split '\|')[0].Trim()
+            Year     = [int]$year.Groups[1].Value
+            Name     = $engine.Groups[1].Value
+            Number   = $engine.Groups[2].Value
+            AllUsers = [bool]($line -match '\|\s{0,}AllUsers\s{0,}$')
+        }
     }
-    if (-not $DryRun) {
-        $after = @(@(& $exe env) -match 'Engine:\s{0,}IPY27')
-        if ($after.Count) { Write-Log 'engine: STILL IPY2712 after attach; needs the maintainer' }
-        else { Write-Log 'engine: now IPY342' }
+}
+
+function Repair-Engine([string]$exe) {
+    $attachments = @(Get-Attachments $exe)
+    if ($attachments.Count -eq 0) { Write-Log 'engine: pyrevit env reported no attachments; nothing changed'; return }
+    $isAdmin = Test-Admin
+    $changed = $false
+    foreach ($a in $attachments) {
+        $label = 'Revit ' + $a.Year + ' (' + $a.Name + ' ' + $a.Number + $(if ($a.AllUsers) { ', AllUsers' } else { '' }) + ')'
+        if ($a.Year -lt $MinRevitYear) { Write-Log ('engine: ' + $label + ' left as is; RevitMCP needs Revit ' + $MinRevitYear + '+'); continue }
+        if (-not $a.Number.StartsWith('27')) { Write-Log ('engine: ' + $label + ' ok'); continue }
+        $arguments = @('attach', $a.Clone, '342', [string]$a.Year)
+        if ($a.AllUsers) { $arguments += '--allusers' }
+        $command = 'pyrevit ' + ($arguments -join ' ')
+        if ($a.AllUsers -and -not $isAdmin) {
+            Write-Log ('engine: ' + $label + ' is IronPython 2.7 for all users; needs an administrator: ' + $command)
+            continue
+        }
+        if ($DryRun) { Write-Log ('engine: ' + $label + ' DRY RUN would run ' + $command); continue }
+        & $exe @arguments | Out-Null
+        Write-Log ('engine: ' + $label + ' -> ' + $command + ', exit ' + $LASTEXITCODE)
+        $changed = $true
+    }
+    if ($changed) {
+        $left = @(Get-Attachments $exe | Where-Object { $_.Year -ge $MinRevitYear -and $_.Number.StartsWith('27') })
+        if ($left.Count) { Write-Log ('engine: STILL IronPython 2.7 for Revit ' + (($left | ForEach-Object { $_.Year }) -join ', ') + '; needs the maintainer') }
+        else { Write-Log ('engine: Revit ' + $MinRevitYear + '+ now on IPY342') }
     }
 }
 
@@ -96,28 +140,40 @@ function Invoke-Update([string[]]$ourPaths) {
     Write-Log ('update: ran ' + $update + ', exit ' + $LASTEXITCODE)
 }
 
-try {
-    $ini = Join-Path $env:APPDATA 'pyRevit\pyRevit_config.ini'
-    $installed = Test-Path -LiteralPath (Join-Path $dest 'current-version.txt')
-    if (-not $installed) { return }  # RevitMCP is not installed for this user: no log, no change
-    Write-Log ('start: user ' + $env:USERNAME + ', share ' + $ShareRoot + $(if ($DryRun) { ', DRY RUN' } else { '' }))
-    if (@(Get-Process Revit -ErrorAction SilentlyContinue).Count) { Write-Log 'stop: Revit is running; nothing changed'; return }
-    if (-not (Test-Path -LiteralPath $ini)) { Write-Log 'stop: pyRevit_config.ini not found'; return }
+function Find-PyRevit {
+    if ($PyRevit) { return $PyRevit }
+    $found = (Get-Command pyrevit -ErrorAction SilentlyContinue).Source
+    if ($found) { return $found }
+    return @("$env:APPDATA\pyRevit-Master\bin\pyrevit.exe", "$env:ProgramFiles\pyRevit-Master\bin\pyrevit.exe") |
+        Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+}
 
-    $exe = $PyRevit
-    if (-not $exe) {
-        $exe = @("$env:APPDATA\pyRevit-Master\bin\pyrevit.exe", "$env:ProgramFiles\pyRevit-Master\bin\pyrevit.exe") |
-            Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+try {
+    if ($EngineOnly) {
+        New-Item -ItemType Directory -Force -Path $dest | Out-Null
+        Write-Log ('start: engine only, user ' + $env:USERNAME + ', admin ' + (Test-Admin) + $(if ($DryRun) { ', DRY RUN' } else { '' }))
+    } else {
+        $installed = Test-Path -LiteralPath (Join-Path $dest 'current-version.txt')
+        if (-not $installed) { return }  # RevitMCP is not installed for this user: no log, no change
+        Write-Log ('start: user ' + $env:USERNAME + ', share ' + $ShareRoot + $(if ($DryRun) { ', DRY RUN' } else { '' }))
     }
+    if (@(Get-Process Revit -ErrorAction SilentlyContinue).Count) { Write-Log 'stop: Revit is running; nothing changed'; return }
+
+    $exe = Find-PyRevit
     if ($exe) {
         try { Repair-Engine $exe } catch { Write-Log ('engine: ERROR ' + $_.Exception.Message) }
     } else { Write-Log 'engine: pyrevit.exe not found; skipped' }
 
-    try { Repair-RoutesHost $ini } catch { Write-Log ('routes: ERROR ' + $_.Exception.Message) }
+    if (-not $EngineOnly) {
+        $ini = Join-Path $env:APPDATA 'pyRevit\pyRevit_config.ini'
+        if (Test-Path -LiteralPath $ini) {
+            try { Repair-RoutesHost $ini } catch { Write-Log ('routes: ERROR ' + $_.Exception.Message) }
+        } else { Write-Log 'routes: pyRevit_config.ini not found; skipped' }
 
-    if ($SkipUpdate) { Write-Log 'update: skipped by -SkipUpdate' }
-    else {
-        try { Invoke-Update (Get-OurPaths $ini) } catch { Write-Log ('update: ERROR ' + $_.Exception.Message) }
+        if ($SkipUpdate) { Write-Log 'update: skipped by -SkipUpdate' }
+        elseif (Test-Path -LiteralPath $ini) {
+            try { Invoke-Update (Get-OurPaths $ini) } catch { Write-Log ('update: ERROR ' + $_.Exception.Message) }
+        }
     }
     Write-Log 'done'
 } catch {

@@ -1,152 +1,91 @@
-# RevitMCP 2.0 — подготовка машин через групповую политику
+# RevitMCP — групповая политика: шаги для IT
 
-Для администратора домена. Как подключить скрипт `gpo-prep.ps1` при входе
-пользователя, что он делает, как проверить результат и как всё вернуть.
+Скрипт: `gpo-prep.ps1` (в репозитории — `deploy\gpo-prep.ps1`).
+Две политики: **пользователя** (при входе) и **компьютера** (при загрузке).
 
-## Зачем это нужно
+## 1. Положить скрипт
 
-Файлы RevitMCP доставляются пользователям без ГПО: при входе в Windows их
-обновляет задача «RevitMCP Update» (или ярлык в автозагрузке), а часть внутри
-Revit загружается с сетевой папки при каждом запуске Revit. Но у части машин
-есть две проблемы, которые обновление само не исправит:
+1. Создать папку `\\srv-dfs\BIM\06_RevitMCP\gpo\`.
+2. Скопировать в неё `gpo-prep.ps1`.
+3. Права на папку: чтение — `Domain Users` и `Domain Computers`; запись — только администраторы.
 
-| Проблема | Что будет в 2.0 без исправления |
+## 2. Политика пользователя — «RevitMCP - user»
+
+1. gpmc.msc → создать GPO `RevitMCP - user`, привязать к OU пользователей Revit.
+2. User Configuration → Policies → Windows Settings → Scripts (Logon/Logoff) → **Logon** → вкладка **Scripts** → Add:
+   - Script Name: `powershell.exe`
+   - Script Parameters:
+     ```
+     -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "\\srv-dfs\BIM\06_RevitMCP\gpo\gpo-prep.ps1"
+     ```
+
+## 3. Политика компьютера — «RevitMCP - computer»
+
+Нужна для машин, где pyRevit установлен для всех пользователей (`C:\Program Files\pyRevit-Master`).
+
+1. gpmc.msc → создать GPO `RevitMCP - computer`, привязать к OU компьютеров с Revit.
+2. Computer Configuration → Policies → Windows Settings → Scripts (Startup/Shutdown) → **Startup** → вкладка **Scripts** → Add:
+   - Script Name: `powershell.exe`
+   - Script Parameters:
+     ```
+     -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "\\srv-dfs\BIM\06_RevitMCP\gpo\gpo-prep.ps1" -EngineOnly
+     ```
+3. В этой же GPO: Computer Configuration → Policies → Administrative Templates → System → Group Policy → **Configure Logon Script Delay** = Enabled, `0`.
+
+## 4. Пробный прогон на 2–3 машинах
+
+1. Создать группы `RevitMCP-GPO-Test-Users` и `RevitMCP-GPO-Test-Computers`, добавить 2–3 пользователя и их компьютеры.
+2. В обеих GPO: Security Filtering — только эти группы; в конец Script Parameters дописать ` -DryRun`.
+3. Перезагрузить тестовые машины, войти пользователями.
+4. Проверить журналы (раздел 5): строки `DRY RUN would …`, нет `ERROR`.
+5. Убрать ` -DryRun`, перезагрузить, проверить снова.
+6. Security Filtering: заменить тестовые группы на `Authenticated Users` (для компьютерной GPO — `Domain Computers`).
+
+## 5. Проверка на машине
+
+```
+gpresult /r
+type "%ProgramData%\RevitMCP\gpo-prep.log"
+type "%LOCALAPPDATA%\RevitMCP\gpo-prep.log"
+"C:\Program Files\pyRevit-Master\bin\pyrevit.exe" env | findstr Engine
+```
+
+| Журнал | Значит |
 |---|---|
-| pyRevit работает на движке IronPython 2.7 (`pyrevit env` пишет `IPY2712PR (2712)` или `DEFAULT (2712)`) | Расширение загружается, но все изменения модели отказывают с ошибкой 401 |
-| В настройках pyRevit нет `host = "127.0.0.1"` для Routes | Работает, но служба Revit доступна из сети, а статус показывает `degraded` |
+| `-> pyrevit attach … 342 2024 …, exit 0` и `now on IPY342` | движок переключён |
+| `Revit 2024 (IPY342 342) ok` | уже было в порядке |
+| `left as is; RevitMCP needs Revit 2024+` | Revit 2020–2023 не трогали — норма |
+| `needs an administrator: …` в журнале пользователя | ждать политику компьютера (раздел 3) |
+| `routes: added host` / `host already set; kept` | Routes настроен |
+| `update: ran …, exit 0` | обновление запущено |
+| `stop: Revit is running` | повторится при следующем входе/загрузке |
+| `STILL IronPython 2.7` или `ERROR` | передать журнал сопровождающему RevitMCP |
 
-Плюс машины, где установщик не смог настроить автообновление: туда новая
-версия сама не приедет.
+В выводе `pyrevit env`: у Revit 2024 и новее — `(342)`.
 
-## Что делает скрипт
+## 6. Ручной запуск на одной машине
 
-При входе пользователя, **только если RevitMCP у него установлен и Revit закрыт**:
+Revit закрыт.
 
-1. Если у Revit 2024 и новее движок IronPython 2.7 (число `2712` в скобках) —
-   переключает на IPY342 командой `pyrevit attach <клон> 342 <год>` отдельно
-   для каждого года. Revit 2023 и старше не трогает: RevitMCP там не работает,
-   а другим плагинам может быть нужен 2.7. Движок меняется для всех расширений
-   pyRevit в этой версии Revit.
-   Если pyRevit установлен **для всех пользователей** (строка `pyrevit env`
-   заканчивается на `AllUsers`, обычно `C:\Program Files\pyRevit-Master`),
-   переключить движок может только администратор: скрипт входа лишь запишет в
-   журнал точную команду. Как сделать это централизованно — раздел 3а.
-2. Если в разделе `[routes]` файла `%APPDATA%\pyRevit\pyRevit_config.ini` нет
-   строки `host` — добавляет `host = "127.0.0.1"`, предварительно сохранив копию
-   файла. Существующий `host` не меняет; если раздела `[routes]` нет, ничего не
-   создаёт.
-3. Запускает обновление `\\srv-dfs\BIM\06_RevitMCP\install\update.cmd`, но
-   **только** если расширение пользователя зарегистрировано с этой же папки.
-   Тестировщиков пилота (`06_RevitMCP_pilot`) скрипт не переводит на основную
-   версию.
-
-Всё записывается в журнал `%LOCALAPPDATA%\RevitMCP\gpo-prep.log`. Скрипт не
-останавливает вход в систему и не показывает окон; ошибка одного шага
-записывается в журнал, остальные шаги выполняются.
-
-У пользователей без RevitMCP скрипт ничего не делает и журнал не пишет.
-
-## 1. Положить скрипт на сервер
-
-1. Создайте папку `\\srv-dfs\BIM\06_RevitMCP\gpo\`.
-2. Скопируйте в неё `gpo-prep.ps1` (из репозитория, папка `deploy`).
-3. Права на папку: **пользователям — только чтение**, запись — только
-   администраторам. Скрипт выполняется от имени каждого пользователя, поэтому
-   изменить его не должен никто, кроме вас.
-
-## 2. Сначала проверить на нескольких машинах (пробный режим)
-
-1. Создайте группу безопасности, например `RevitMCP-GPO-Test`, и добавьте в
-   неё 2–3 пользователей.
-2. Создайте GPO по шагам раздела 3, но в параметрах допишите в конец ` -DryRun`,
-   а в «Фильтрации безопасности» GPO оставьте только эту группу.
-3. После их входа в систему откройте у них `%LOCALAPPDATA%\RevitMCP\gpo-prep.log`.
-   В пробном режиме скрипт ничего не меняет, а только пишет, что сделал бы:
-   `DRY RUN would attach…`, `DRY RUN would add host…`, `DRY RUN would run…`.
-4. Если записи разумные — уберите ` -DryRun` и повторите проверку уже по-настоящему
-   на тех же машинах (раздел 4).
-
-## 3. Настроить GPO
-
-В консоли **Group Policy Management (gpmc.msc)**:
-
-1. Создайте GPO, например `RevitMCP - prep`, и привяжите её к OU с
-   пользователями Revit.
-2. Откройте её на изменение: **User Configuration → Policies → Windows Settings →
-   Scripts (Logon/Logoff) → Logon**.
-3. На вкладке **Scripts** (не «PowerShell Scripts») нажмите **Add**:
-   - **Script Name:** `powershell.exe`
-   - **Script Parameters:**
-     `-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "\\srv-dfs\BIM\06_RevitMCP\gpo\gpo-prep.ps1"`
-4. **Задержка скриптов входа.** По умолчанию Windows запускает скрипты входа
-   через 5 минут после входа. Если за это время пользователь откроет Revit,
-   скрипт ничего не изменит (запишет `Revit is running`) и сработает при
-   следующем входе. Чтобы срабатывал сразу: **Computer Configuration →
-   Policies → Administrative Templates → System → Group Policy → Configure Logon
-   Script Delay** = Enabled, 0 минут (политика компьютера, для машин этих
-   пользователей).
-
-## 3а. Машины с pyRevit «для всех пользователей»
-
-Скрипт входа работает с правами пользователя и не может переключить движок у
-установки `AllUsers`. Для таких машин тот же скрипт запускается в режиме
-администратора `-EngineOnly`: только движок, без профиля пользователя и без
-обновления, журнал — `%ProgramData%\RevitMCP\gpo-prep.log`.
-
-- **Вручную на одной машине** — командная строка «от имени администратора»,
-  Revit закрыт:
-  `powershell -NoProfile -ExecutionPolicy Bypass -File "\\srv-dfs\BIM\06_RevitMCP\gpo\gpo-prep.ps1" -EngineOnly`
-  (сначала можно с ` -DryRun`).
-- **Через GPO** — отдельная политика на OU компьютеров: **Computer Configuration →
-  Policies → Windows Settings → Scripts (Startup/Shutdown) → Startup**, вкладка
-  **Scripts**, `powershell.exe` с параметрами
-  `-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "\\srv-dfs\BIM\06_RevitMCP\gpo\gpo-prep.ps1" -EngineOnly`.
-  Скрипт запуска выполняется от имени компьютера (SYSTEM), поэтому у учётной
-  записи компьютера должно быть право чтения папки `gpo\`.
-
-Режим `-EngineOnly` от имени SYSTEM на парке ещё не проверялся: сначала
-включите его на одной машине и посмотрите журнал и `pyrevit env`.
-
-## 4. Как проверить
-
-На машине пользователя, после входа:
-
-- `gpresult /r` — в разделе пользователя должна быть применённая GPO `RevitMCP - prep`;
-- `%LOCALAPPDATA%\RevitMCP\gpo-prep.log` — последние строки за сегодня:
-
+- Движок — cmd **от имени администратора**:
   ```
-  start: user ivanov, share \\srv-dfs\BIM\06_RevitMCP
-  engine: Revit 2024 (DEFAULT 2712) -> pyrevit attach master 342 2024, exit 0
-  engine: Revit 2020 (DEFAULT 2712) left as is; RevitMCP needs Revit 2024+
-  engine: Revit 2024+ now on IPY342
-  routes: added host = "127.0.0.1"; port = 48884; backup …
-  update: ran \\srv-dfs\BIM\06_RevitMCP\install\update.cmd, exit 0
-  done
+  powershell -NoProfile -ExecutionPolicy Bypass -File "\\srv-dfs\BIM\06_RevitMCP\gpo\gpo-prep.ps1" -EngineOnly
+  ```
+- Настройки и обновление — cmd **от имени пользователя**:
+  ```
+  powershell -NoProfile -ExecutionPolicy Bypass -File "\\srv-dfs\BIM\06_RevitMCP\gpo\gpo-prep.ps1"
   ```
 
-  На уже настроенной машине — `engine: Revit 2024 (IPY342 342) ok` и
-  `routes: host already set; kept`.
-  `stop: Revit is running` — нормально, скрипт сработает при следующем входе.
-  `needs an administrator: pyrevit attach … --allusers` — машина для раздела 3а.
-  `engine: STILL IronPython 2.7` или строки `ERROR` — сообщите сопровождающему RevitMCP.
+С ` -DryRun` в конце — без изменений, только запись в журнал.
 
-## 5. Порядок раскатки 2.0
+## 7. Откат
 
-1. **За неделю до выпуска** включите GPO (сначала пробный режим, потом рабочий).
-   Для текущей версии 09.17 изменения безвредны, поэтому машины готовятся заранее.
-2. Сопровождающий публикует 2.0 в `\\srv-dfs\BIM\06_RevitMCP` вне рабочего времени.
-3. При следующем входе скрипт и задача обновления привозят новую версию;
-   пользователи полностью перезапускают Revit и перезапускают Гену.
-4. После раскатки GPO можно оставить: на настроенной машине она ничего не меняет,
-   а новым пользователям поможет. Или отвязать — на работу RevitMCP это не влияет.
-
-## 6. Как вернуть
-
-- **Отключить скрипт:** отвяжите GPO от OU. Уже сделанные изменения остаются.
-- **Вернуть движок** (только если старый движок нужен другому расширению):
-  при закрытом Revit выполнить `pyrevit attach <клон> 2712 <год>` (для
-  установки `AllUsers` — от администратора и с ` --allusers`). Клон и год — из
-  строки журнала. RevitMCP 2.0 на этом движке работать не будет.
-- **Вернуть настройки pyRevit:** при закрытом Revit заменить
-  `%APPDATA%\pyRevit\pyRevit_config.ini` копией
-  `%LOCALAPPDATA%\RevitMCP\pyRevit_config.before-gpo-<дата>.ini`.
+- Отключить: отвязать обе GPO. Сделанные изменения остаются.
+- Движок обратно (администратор, Revit закрыт; клон и год — из журнала):
+  ```
+  "C:\Program Files\pyRevit-Master\bin\pyrevit.exe" attach <клон> 2712 <год> --allusers
+  ```
+  Для установки pyRevit у пользователя — без `--allusers`, от имени пользователя.
+- Настройки pyRevit обратно (Revit закрыт): скопировать
+  `%LOCALAPPDATA%\RevitMCP\pyRevit_config.before-gpo-<дата>.ini`
+  в `%APPDATA%\pyRevit\pyRevit_config.ini`.

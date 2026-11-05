@@ -17,9 +17,11 @@
 #   3. Runs <ShareRoot>\install\update.cmd, but only when OUR extension is registered
 #      from that same share. A pilot user is never switched to the main payload.
 #
-# -EngineOnly is the administrator mode (a GPO computer startup script, or by hand
-# as admin): only step 1, AllUsers attachments included, no profile checks, log in
-# %ProgramData%\RevitMCP\gpo-prep.log.
+# -EngineOnly is the administrator mode (the computer startup part of the same GPO,
+# or by hand as admin): only step 1, AllUsers attachments included, log in
+# %ProgramData%\RevitMCP\gpo-prep.log. It runs on every machine of the OU, so it
+# acts only when some local profile has RevitMCP installed; as SYSTEM it finds only
+# an all-users pyRevit (Program Files), so per-user installs are left to the logon part.
 #
 # Otherwise everything is logged to %LOCALAPPDATA%\RevitMCP\gpo-prep.log. The script
 # never throws: a failed step is logged and the next one still runs. -DryRun logs
@@ -31,7 +33,8 @@ param(
     [string]$PyRevit = '',
     [switch]$DryRun,
     [switch]$SkipUpdate,
-    [switch]$EngineOnly
+    [switch]$EngineOnly,
+    [string]$ProfilesRoot = ''
 )
 
 $MinRevitYear = 2024
@@ -92,7 +95,8 @@ function Repair-Engine([string]$exe) {
         if ($a.AllUsers) { $arguments += '--allusers' }
         $command = 'pyrevit ' + ($arguments -join ' ')
         if ($a.AllUsers -and -not $isAdmin) {
-            Write-Log ('engine: ' + $label + ' is IronPython 2.7 for all users; needs an administrator: ' + $command)
+            Write-Log ('engine: ' + $label + ' is IronPython 2.7 for all users; needs an administrator: ' + $command +
+                ' (the startup part of the policy does it at the next computer restart)')
             continue
         }
         if ($DryRun) { Write-Log ('engine: ' + $label + ' DRY RUN would run ' + $command); continue }
@@ -140,6 +144,14 @@ function Invoke-Update([string[]]$ourPaths) {
     Write-Log ('update: ran ' + $update + ', exit ' + $LASTEXITCODE)
 }
 
+function Get-ProfilesWithRevitMcp {
+    $root = $ProfilesRoot
+    if (-not $root) { $root = Split-Path -Parent $env:PUBLIC }  # C:\Users
+    return @(Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue | Where-Object {
+        Test-Path -LiteralPath (Join-Path $_.FullName 'AppData\Local\RevitMCP\current-version.txt')
+    } | ForEach-Object { $_.Name })
+}
+
 function Find-PyRevit {
     if ($PyRevit) { return $PyRevit }
     $found = (Get-Command pyrevit -ErrorAction SilentlyContinue).Source
@@ -150,8 +162,11 @@ function Find-PyRevit {
 
 try {
     if ($EngineOnly) {
+        $profiles = Get-ProfilesWithRevitMcp
+        if ($profiles.Count -eq 0) { return }  # nobody on this machine has RevitMCP: no log, no change
         New-Item -ItemType Directory -Force -Path $dest | Out-Null
-        Write-Log ('start: engine only, user ' + $env:USERNAME + ', admin ' + (Test-Admin) + $(if ($DryRun) { ', DRY RUN' } else { '' }))
+        Write-Log ('start: engine only, user ' + $env:USERNAME + ', admin ' + (Test-Admin) +
+            ', RevitMCP profiles ' + ($profiles -join ', ') + $(if ($DryRun) { ', DRY RUN' } else { '' }))
     } else {
         $installed = Test-Path -LiteralPath (Join-Path $dest 'current-version.txt')
         if (-not $installed) { return }  # RevitMCP is not installed for this user: no log, no change

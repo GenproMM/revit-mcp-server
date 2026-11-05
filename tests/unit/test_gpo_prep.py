@@ -116,6 +116,43 @@ def test_all_users_attachment_is_left_to_an_administrator(tmp_path):
     assert ("needs an administrator: pyrevit attach Unnamed-363FBF8 342 2024 --allusers") in r["log"]
 
 
+def _engine_only(tmp_path, with_profile):
+    if _revit_running():
+        pytest.skip("Revit is running here; the script would correctly refuse to change anything")
+    bin_dir, program_data, users = tmp_path / "bin", tmp_path / "pd", tmp_path / "Users"
+    for d in (bin_dir, program_data, users / "Public"):
+        d.mkdir(parents=True)
+    if with_profile:
+        mcp = users / "ivanov" / "AppData" / "Local" / "RevitMCP"
+        mcp.mkdir(parents=True)
+        (mcp / "current-version.txt").write_text("old", encoding="ascii")
+    rows = [("2024.3 Update", "DEFAULT (2712)")]
+    (bin_dir / "engine.txt").write_text(_lines(rows, False), encoding="ascii")
+    (bin_dir / "engine-after.txt").write_text(_lines([("2024.3 Update", "IPY342 (342)")], False), encoding="ascii")
+    (bin_dir / "pyrevit.cmd").write_text(_PYREVIT_STUB.replace("\n", "\r\n"), encoding="ascii")
+    env = dict(os.environ, ProgramData=str(program_data))
+    result = subprocess.run(
+        [POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(SCRIPT),
+         "-EngineOnly", "-PyRevit", str(bin_dir / "pyrevit.cmd"), "-ProfilesRoot", str(users)],
+        env=env, capture_output=True, timeout=120)
+    assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
+    log = program_data / "RevitMCP" / "gpo-prep.log"
+    attach = bin_dir / "attach.log"
+    return (log.read_text(encoding="utf-8") if log.exists() else None,
+            attach.read_text().strip() if attach.exists() else None)
+
+
+def test_engine_only_does_nothing_where_nobody_has_revitmcp(tmp_path):
+    log, attach = _engine_only(tmp_path, with_profile=False)
+    assert log is None and attach is None
+
+
+def test_engine_only_switches_the_engine_where_a_profile_has_revitmcp(tmp_path):
+    log, attach = _engine_only(tmp_path, with_profile=True)
+    assert attach == "attach Unnamed-363FBF8 342 2024"
+    assert "RevitMCP profiles ivanov" in log and "Revit 2024+ now on IPY342" in log
+
+
 def test_pilot_user_is_never_switched_to_the_main_payload(tmp_path):
     r = _run(tmp_path, ext_share="pilot")
     assert "update: skipped; our extension is not registered from" in r["log"]

@@ -23,6 +23,10 @@
 # acts only when some local profile has RevitMCP installed; as SYSTEM it finds only
 # an all-users pyRevit (Program Files), so per-user installs are left to the logon part.
 #
+# At the end of every run that wrote a log, the log (and, for a user, RevitMCP's
+# update.log) is copied over <ShareRoot>\gpo\01_Journals\<COMPUTER>_<user>.log
+# (<COMPUTER>_SYSTEM.log for -EngineOnly). -JournalDir '' turns that off.
+#
 # Otherwise everything is logged to %LOCALAPPDATA%\RevitMCP\gpo-prep.log. The script
 # never throws: a failed step is logged and the next one still runs. -DryRun logs
 # the decisions without changing anything. ASCII only: Windows PowerShell 5.1 reads
@@ -34,7 +38,8 @@ param(
     [switch]$DryRun,
     [switch]$SkipUpdate,
     [switch]$EngineOnly,
-    [string]$ProfilesRoot = ''
+    [string]$ProfilesRoot = '',
+    [string]$JournalDir = ''
 )
 
 $MinRevitYear = 2024
@@ -160,17 +165,39 @@ function Find-PyRevit {
         Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 }
 
+function Copy-Journal {
+    # Overwrites <journal dir>\<COMPUTER>_<user>.log (and _update.log) with the local logs.
+    # Never fails the run: a missing folder or a denied write is logged locally only.
+    if (-not $JournalDir) { return }
+    try {
+        if (-not (Test-Path -LiteralPath $JournalDir)) { Write-Log ('journal: ' + $JournalDir + ' not reachable; not copied'); return }
+        $who = if ($EngineOnly) { 'SYSTEM' } else { $env:USERNAME }
+        $base = ($env:COMPUTERNAME + '_' + $who) -replace '[^\w.-]', '_'
+        Copy-Item -LiteralPath $logFile -Destination (Join-Path $JournalDir ($base + '.log')) -Force -ErrorAction Stop
+        $updateLog = Join-Path $dest 'update.log'
+        if (-not $EngineOnly -and (Test-Path -LiteralPath $updateLog)) {
+            Copy-Item -LiteralPath $updateLog -Destination (Join-Path $JournalDir ($base + '_update.log')) -Force -ErrorAction Stop
+        }
+    } catch { Write-Log ('journal: not copied: ' + $_.Exception.Message) }
+}
+
+if (-not $PSBoundParameters.ContainsKey('JournalDir')) { $JournalDir = Join-Path $ShareRoot 'gpo\01_Journals' }
+$started = $false
 try {
     if ($EngineOnly) {
         $profiles = Get-ProfilesWithRevitMcp
         if ($profiles.Count -eq 0) { return }  # nobody on this machine has RevitMCP: no log, no change
         New-Item -ItemType Directory -Force -Path $dest | Out-Null
+        $started = $true
         Write-Log ('start: engine only, user ' + $env:USERNAME + ', admin ' + (Test-Admin) +
             ', RevitMCP profiles ' + ($profiles -join ', ') + $(if ($DryRun) { ', DRY RUN' } else { '' }))
     } else {
-        $installed = Test-Path -LiteralPath (Join-Path $dest 'current-version.txt')
-        if (-not $installed) { return }  # RevitMCP is not installed for this user: no log, no change
-        Write-Log ('start: user ' + $env:USERNAME + ', share ' + $ShareRoot + $(if ($DryRun) { ', DRY RUN' } else { '' }))
+        $versionFile = Join-Path $dest 'current-version.txt'
+        if (-not (Test-Path -LiteralPath $versionFile)) { return }  # RevitMCP is not installed for this user: no log, no change
+        $started = $true
+        $version = (Get-Content -LiteralPath $versionFile -TotalCount 1 -ErrorAction SilentlyContinue)
+        Write-Log ('start: user ' + $env:USERNAME + ', RevitMCP ' + ([string]$version).Trim() + ', share ' + $ShareRoot +
+            $(if ($DryRun) { ', DRY RUN' } else { '' }))
     }
     if (@(Get-Process Revit -ErrorAction SilentlyContinue).Count) { Write-Log 'stop: Revit is running; nothing changed'; return }
 
@@ -193,4 +220,6 @@ try {
     Write-Log 'done'
 } catch {
     Write-Log ('ERROR ' + $_.Exception.Message)
+} finally {
+    if ($started) { Copy-Journal }
 }

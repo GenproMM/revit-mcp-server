@@ -49,14 +49,17 @@ def _is_admin():
         return False
 
 
-def _run(tmp_path, ext_share="main", all_users=False):
+def _run(tmp_path, ext_share="main", all_users=False, journals=False):
     if _revit_running():
         pytest.skip("Revit is running here; the script would correctly refuse to change anything")
     appdata, local, bin_dir = tmp_path / "ad", tmp_path / "la", tmp_path / "bin"
     main, pilot = tmp_path / "share" / "06_RevitMCP", tmp_path / "share" / "06_RevitMCP_pilot"
     for d in (appdata / "pyRevit", local / "RevitMCP", bin_dir, main / "install", pilot / "install"):
         d.mkdir(parents=True)
-    (local / "RevitMCP" / "current-version.txt").write_text("old", encoding="ascii")
+    (local / "RevitMCP" / "current-version.txt").write_text("2026.09.17-1352.110bf73\r\n", encoding="ascii")
+    (local / "RevitMCP" / "update.log").write_text("[x] already at 2026.09.17-1352.110bf73\r\n", encoding="ascii")
+    if journals:
+        (main / "gpo" / "01_Journals").mkdir(parents=True)
     registered = (main if ext_share == "main" else pilot) / "install" / ".." / "ext"
     ini = ('[core]\r\nuserextensions = ["{}"]\r\n[routes]\r\nenabled = true\r\n'
            .format(str(registered).replace("\\", "\\\\")))
@@ -81,6 +84,7 @@ def _run(tmp_path, ext_share="main", all_users=False):
     raw = (local / "RevitMCP" / "gpo-prep.log").read_bytes()
     attach = bin_dir / "attach.log"
     return {
+        "journals": main / "gpo" / "01_Journals",
         "raw_log": raw,
         "log": raw.decode("utf-8"),
         "attach": attach.read_text().strip() if attach.exists() else None,
@@ -131,26 +135,47 @@ def _engine_only(tmp_path, with_profile):
     (bin_dir / "engine-after.txt").write_text(_lines([("2024.3 Update", "IPY342 (342)")], False), encoding="ascii")
     (bin_dir / "pyrevit.cmd").write_text(_PYREVIT_STUB.replace("\n", "\r\n"), encoding="ascii")
     env = dict(os.environ, ProgramData=str(program_data))
+    journals = tmp_path / "journals"
+    journals.mkdir()
     result = subprocess.run(
         [POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(SCRIPT),
-         "-EngineOnly", "-PyRevit", str(bin_dir / "pyrevit.cmd"), "-ProfilesRoot", str(users)],
+         "-EngineOnly", "-PyRevit", str(bin_dir / "pyrevit.cmd"), "-ProfilesRoot", str(users),
+         "-JournalDir", str(journals)],
         env=env, capture_output=True, timeout=120)
     assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
     log = program_data / "RevitMCP" / "gpo-prep.log"
     attach = bin_dir / "attach.log"
     return (log.read_text(encoding="utf-8") if log.exists() else None,
-            attach.read_text().strip() if attach.exists() else None)
+            attach.read_text().strip() if attach.exists() else None,
+            sorted(p.name for p in journals.iterdir()))
 
 
 def test_engine_only_does_nothing_where_nobody_has_revitmcp(tmp_path):
-    log, attach = _engine_only(tmp_path, with_profile=False)
-    assert log is None and attach is None
+    log, attach, journals = _engine_only(tmp_path, with_profile=False)
+    assert log is None and attach is None and journals == []
 
 
 def test_engine_only_switches_the_engine_where_a_profile_has_revitmcp(tmp_path):
-    log, attach = _engine_only(tmp_path, with_profile=True)
+    log, attach, journals = _engine_only(tmp_path, with_profile=True)
     assert attach == "attach Unnamed-363FBF8 342 2024"
     assert "RevitMCP profiles ivanov" in log and "Revit 2024+ now on IPY342" in log
+    assert journals == [os.environ["COMPUTERNAME"] + "_SYSTEM.log"]
+
+
+def test_user_run_copies_its_logs_to_the_journal_folder(tmp_path):
+    r = _run(tmp_path, journals=True)
+    base = "{}_{}".format(os.environ["COMPUTERNAME"], os.environ["USERNAME"])
+    names = sorted(p.name for p in r["journals"].iterdir())
+    assert names == [base + ".log", base + "_update.log"]
+    copied = (r["journals"] / (base + ".log")).read_text(encoding="utf-8")
+    assert "RevitMCP 2026.09.17-1352.110bf73" in copied and copied.rstrip().endswith("done")
+
+
+def test_missing_journal_folder_is_logged_and_does_not_fail(tmp_path):
+    r = _run(tmp_path, journals=False)
+    assert "done" in r["log"]
+    log_after = (tmp_path / "la" / "RevitMCP" / "gpo-prep.log").read_text(encoding="utf-8")
+    assert "01_Journals not reachable; not copied" in log_after
 
 
 def test_pilot_user_is_never_switched_to_the_main_payload(tmp_path):

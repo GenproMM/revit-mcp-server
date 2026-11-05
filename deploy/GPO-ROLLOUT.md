@@ -8,7 +8,21 @@
 
 Знать, на каких машинах pyRevit установлен для всех пользователей, не нужно: скрипт определяет это сам и на остальных машинах ничего не меняет.
 
-## 1. Пробный запуск вручную на одной машине
+## 1. Папка для журналов
+
+Скрипт после каждого запуска копирует свой журнал в `\\srv-dfs\BIM\06_RevitMCP\gpo\01_Journals\`:
+`<КОМПЬЮТЕР>_<пользователь>.log`, `<КОМПЬЮТЕР>_<пользователь>_update.log` и `<КОМПЬЮТЕР>_SYSTEM.log` (запись при загрузке компьютера). Файлы перезаписываются, один набор на компьютер и пользователя.
+
+1. Создать папку `\\srv-dfs\BIM\06_RevitMCP\gpo\01_Journals`.
+2. Свойства → Безопасность → Дополнительно → **Отключить наследование** → «Преобразовать унаследованные разрешения в явные».
+3. Удалить записи для обычных пользователей (`Domain Users`, `Users`, `Authenticated Users`). Администраторы и IT — полный доступ.
+4. Добавить `Domain Users` → Применяется к: **Только эта папка** → Дополнительные разрешения: только **Создание файлов / запись данных**.
+5. Добавить `Domain Computers` — так же, как в п. 4.
+6. Добавить `CREATOR OWNER` → Применяется к: **Только файлы** → **Изменение**.
+
+Папка `gpo\` со скриптом остаётся пользователям только для чтения.
+
+## 2. Пробный запуск вручную на одной машине
 
 Revit закрыт.
 
@@ -23,9 +37,9 @@ Revit закрыт.
    type "%LOCALAPPDATA%\RevitMCP\gpo-prep.log"
    ```
 3. В журналах строки `DRY RUN would …` и нет `ERROR` — выполнить те же две команды **без** ` -DryRun`.
-4. Проверить результат по разделу 5.
+4. Проверить результат по разделу 6; копии журналов должны появиться в `01_Journals`.
 
-## 2. Создать политику для тестовой группы
+## 3. Создать политику для тестовой группы
 
 1. Создать группу `RevitMCP-GPO-Test`, добавить в неё 2–3 пользователей Revit и их компьютеры.
 2. gpmc.msc → создать GPO `RevitMCP`. Привязать её к OU пользователей Revit **и** к OU их компьютеров (или к общему родительскому OU).
@@ -44,20 +58,20 @@ Revit закрыт.
 5. **Computer Configuration → Policies → Administrative Templates → System → Group Policy → Configure Logon Script Delay** = Enabled, `0`.
 6. GPO `RevitMCP` → вкладка **Scope** → Security Filtering: удалить `Authenticated Users`, добавить `RevitMCP-GPO-Test`. Вкладка **Delegation**: `Domain Computers` — Read.
 
-## 3. Пробный прогон через политику
+## 4. Пробный прогон через политику
 
 1. Перезагрузить тестовые компьютеры, войти тестовыми пользователями.
-2. Проверить журналы (раздел 5): строки `DRY RUN would …`, нет `ERROR`.
+2. Проверить журналы (раздел 6): строки `DRY RUN would …`, нет `ERROR`.
 3. Убрать пробный режим. gpmc.msc → GPO `RevitMCP` → Edit:
    - User Configuration → Policies → Windows Settings → Scripts (Logon/Logoff) → **Logon** → вкладка Scripts → выделить `powershell.exe` → **Edit** → в поле Script Parameters стереть ` -DryRun` в конце → OK → OK;
    - Computer Configuration → Policies → Windows Settings → Scripts (Startup/Shutdown) → **Startup** → вкладка Scripts → выделить `powershell.exe` → **Edit** → в поле Script Parameters стереть ` -DryRun` в конце → OK → OK.
-4. Перезагрузить тестовые компьютеры, войти, проверить журналы снова (раздел 5).
+4. Перезагрузить тестовые компьютеры, войти, проверить журналы снова (раздел 6).
 
-## 4. Включить для всех
+## 5. Включить для всех
 
 GPO `RevitMCP` → Scope → Security Filtering: удалить `RevitMCP-GPO-Test`, добавить `Authenticated Users`.
 
-## 5. Проверка на машине
+## 6. Проверка на машине
 
 Может выполнить сам пользователь, права администратора не нужны. Обычное окно cmd:
 
@@ -80,9 +94,26 @@ type "%LOCALAPPDATA%\RevitMCP\gpo-prep.log"
 | `update: ran …, exit 0` | обновление запущено |
 | `stop: Revit is running` | повторится при следующем входе или загрузке |
 | `pyrevit.exe not found; skipped` в журнале `%ProgramData%` | pyRevit установлен у пользователя, движок переключает запись при входе — норма |
-| `STILL IronPython 2.7`, `exit` не 0, `ERROR` | передать оба журнала сопровождающему RevitMCP |
+| `STILL IronPython 2.7`, `exit` не 0, `ERROR` | передать сопровождающему RevitMCP файлы этого компьютера из `01_Journals` |
 
-## 6. Откат
+**Все машины сразу** — журналы в `\\srv-dfs\BIM\06_RevitMCP\gpo\01_Journals\` (открывает IT):
+
+```
+pushd "\\srv-dfs\BIM\06_RevitMCP\gpo\01_Journals"
+dir /o-d
+findstr /m /c:"ERROR" /c:"STILL" /c:"not copied" *.log
+findstr /m /c:"needs an administrator" *.log
+findstr /c:"start: user" *.log
+```
+
+- `dir /o-d` — какие машины уже отчитались, свежие сверху;
+- первый `findstr` — файлы с ошибками;
+- второй — машины, где движок ещё ждёт записи при загрузке компьютера;
+- третий — у кого какая версия RevitMCP (строки `start: user …, RevitMCP <версия>`).
+
+Сообщение `journal: … not reachable` или `journal: not copied` в локальном журнале — нет доступа к `01_Journals` (раздел 1).
+
+## 7. Откат
 
 - **Отключить политику:** отвязать GPO `RevitMCP` от OU. Уже сделанные изменения остаются.
 - **Вернуть движок.** В журнале есть строка с выполненной командой, например:

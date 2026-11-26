@@ -86,10 +86,24 @@ def test_operator_instruction_survives_chat_copy_and_covers_the_engine():
     # Markdown in a chat eats paired asterisks; every regex quantifier is spelled {0,}.
     assert "*" not in text
     for phrase in (r"\\srv-dfs\BIM\06_RevitMCP_pilot\install\install.cmd",
-                   r"\RevitMCP-pilot-20261026-113138\ext", "extensions paths forget",
-                   "2б. Движок IronPython 2.7", "DEFAULT (2712)", "pyrevit attach <клон> 342 <год> --allusers",
+                   r'cmd /c --% "\\srv-dfs\BIM\06_RevitMCP_pilot\install\install.cmd" < nul',
+                   "Nothing was changed on this PC", "attach <клон> 342 <год> --allusers",
+                   "Hermes was not changed", "[7/7] Installed. Version",
                    r"\\srv-dfs\BIM\06_RevitMCP_pilot\diag-secret.ps1"):
         assert phrase in text
     script = (ROOT / "deploy/diag-secret.ps1").read_bytes()
     assert all(b < 0x80 for b in script) and b"*" not in script  # Windows PowerShell 5.1 reads it as ANSI
     assert b"_bridge_secret" in script and b"Get-Content" not in script  # hashes only, never the content
+
+
+def test_batch_files_use_crlf_so_goto_lands_on_its_label():
+    # With LF-only endings cmd.exe mis-seeks labels: on 2026-11-25 "goto :fail" in
+    # install.cmd landed on step [2/7] and the install ran on after an error.
+    attributes = (ROOT / ".gitattributes").read_text(encoding="utf-8")
+    assert "*.cmd text eol=crlf" in attributes
+    # build-payload.cmd and config.cmd stay LF (build side, pinned elsewhere).
+    for name in ("install.cmd", "update.cmd", "find-python.cmd",
+                 "publish-extension.cmd", "rollback-extension.cmd"):
+        path = ROOT / "deploy" / name
+        raw = path.read_bytes()
+        assert b"\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b""), path.name

@@ -133,7 +133,7 @@ powershell -NoProfile -Command "(Get-Content -Raw '\\srv-dfs\BIM\06_RevitMCP_pil
 git rev-parse release/R1-rc1^{commit}
 ```
 
-- в `ext\…` лежат `extension.json`, `startup.py`, `LICENSE`, `revit_mcp\`, `_manifest.json`; в `install\` — `install.cmd`, `update.cmd`, `find-python.cmd`, `check_routes_config.py`;
+- в `ext\…` лежат `extension.json`, `startup.py`, `LICENSE`, `revit_mcp\`, `_manifest.json`; в `install\` — `install.cmd`, `update.cmd`, `find-python.cmd`, `check_routes_config.py`, `prepare_workstation.py`, `configure_hermes.py`;
 - `VERSION` вида `2026.10.24-0910.<sha>`, где `<sha>` — начало хеша тега. Имя релиза в `VERSION` пока **не встраивается** (схема версий из RELEASES.md ещё не реализована), поэтому сопоставляйте тег и сборку по этому sha;
 - `commit` из манифеста совпадает с хешем коммита тега (последняя команда). Именно `^{commit}`: у аннотированного тега `git rev-parse` без него печатает хеш самого тега, и сверка не сойдётся.
 
@@ -215,27 +215,40 @@ popd
 
 Дайте пилотному пользователю ровно это:
 
-> 1. Заверши текущие обращения помощника к Revit.
-> 2. Открой `\\srv-dfs\BIM\06_RevitMCP_pilot\install\` и запусти `install.cmd`.
-> 3. Прочитай вывод до конца. При ошибке ничего не перенастраивай, пришли вывод.
-> 4. Согласованно перезапусти Revit **полностью** (Reload не подходит), открой модель.
-> 5. Зарегистрируй наш сервер в Hermes по USER-GUIDE.md, раздел «Настройка MCP в Гене». Чужую запись MCP не заменяй.
-> 6. Открой `http://127.0.0.1:48884/genpro_revit_mcp/status/?verbose=true` и пришли ответ целиком.
+> 1. Сохрани работу, закрой все окна Revit и Hermes.
+> 2. Открой `\\srv-dfs\BIM\06_RevitMCP_pilot\install\` и запусти `install.cmd` двойным щелчком.
+> 3. Прочитай вывод до конца. При `STOP`, `ERROR` или `WARNING` ничего не перенастраивай, пришли вывод.
+> 4. Запусти Revit **полностью** (Reload не подходит), открой модель, затем Hermes.
+> 5. Открой `http://127.0.0.1:48884/genpro_revit_mcp/status/?verbose=true` и пришли ответ целиком.
+
+Помощник запускает тот же файл одной командой: `cmd /c "\\srv-dfs\BIM\06_RevitMCP_pilot\install\install.cmd" < nul`.
+Один и тот же `install.cmd` подходит для первой установки, переустановки поверх
+допилотной версии или первого пилота и повторного запуска.
 
 Что должен сказать установщик:
 
 | Шаг | Ожидаемо |
 |---|---|
-| `[1/6]` | `ok, running on CPY3123` (или другой движок из `payload\ENGINE`) |
-| `[2/6]` | `Shared Routes unchanged: 127.0.0.1:<порт>`; строка `OUR extension path registered and enabled; other extensions unchanged` |
-| `[4/6]` | `scheduled task created` **или** `autostart entry created`. Строка `WARNING: no automatic updates` означает, что на этой машине обновления сами не придут: решать с ИТ |
+| `[1/7]` | без строк `STOP`. Возможные строки: `engine: … -> pyrevit attach … 342 …`, `extension: earlier RevitMCP path … -> forget`, `routes: added host = "127.0.0.1"` |
+| `[2/7]` | `ok, running on CPY3123` (или другой движок из `payload\ENGINE`) |
+| `[3/7]` | `Shared Routes confirmed: 127.0.0.1:<порт>`; строка `OUR extension path registered and enabled; other extensions unchanged` |
+| `[4/7]` | `Hermes already has an entry for our server …` или `… added` / `Created …`. При чужой записи `revit` наша добавляется под именем `revitmcp` |
+| `[5/7]` | `scheduled task created` **или** `autostart entry created`. Строка `WARNING: no automatic updates` означает, что на этой машине обновления сами не придут: решать с ИТ |
+| `[7/7]` | `Installed. Version …`; строка `With WARNINGS` — прочитать каждую строку `WARNING` |
 
-Установщик остановится, а не продолжит, если Routes выключен или не на
-`127.0.0.1`, если pyRevit старше 5.x, если есть локальная одноимённая папка
-расширения. Это штатные остановки: ничего не отключено и не изменено.
+Шаг `[1/7]` сначала только проверяет и останавливается (`STOP`, затем
+`Nothing was changed on this PC`), ничего не меняя, если: запущен Revit; Routes
+выключен или его `host` не `127.0.0.1`; есть локальная одноимённая папка
+расширения; pyRevit не подключён к Revit 2024+ или у него неизвестный движок.
+Без остановки он сам переключает IronPython 2.7 на 342 у Revit 2024+, снимает
+пути прежних установок RevitMCP (чужие пути возвращает, если pyRevit их
+выбросил) и добавляет `host = "127.0.0.1"`. Движок pyRevit, установленного для
+всех пользователей, без прав администратора не переключается: это `WARNING`,
+его переключает компьютерная часть ГПО при перезагрузке.
 
-Hermes-запись ручная и установщиком не создаётся. Порт из строки `[2/6]` нужно
-подставить в `REVIT_PORT` нашей записи.
+Запись Hermes создаётся, только если ни одна запись не запускает наш
+`server.py`; существующая запись не меняется. Если Hermes был открыт, запись не
+создаётся (`WARNING`): закрыть Hermes и запустить `install.cmd` ещё раз.
 
 ---
 

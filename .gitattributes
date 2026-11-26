@@ -1,0 +1,8 @@
+# cmd.exe misreads labels in LF-only batch files: "goto :fail" can land on a
+# different line and the script carries on after an error (install.cmd, 2026-11-25).
+*.cmd text eol=crlf
+*.bat text eol=crlf
+# Build-side files pinned to LF by tests/unit/test_secret_pipeline.py and
+# test_policy_tool.py; they never reach a workstation.
+deploy/build-payload.cmd text eol=lf
+deploy/config.cmd text eol=lf

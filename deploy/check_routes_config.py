@@ -21,7 +21,7 @@ def check_config(path):
         return False, "Routes must already be enabled on 127.0.0.1; ask the pyRevit owner."
     if not port.isascii() or not port.isdecimal() or not 1 <= int(port) <= 65535:
         return False, "Shared Routes port is invalid; ask the pyRevit owner."
-    return True, "Shared Routes unchanged: 127.0.0.1:{}. Set REVIT_PORT={} in OUR MCP entry.".format(port, port)
+    return True, "Shared Routes confirmed: 127.0.0.1:{}. Our server uses REVIT_PORT={}.".format(port, port)
 
 
 def main():

@@ -151,7 +151,9 @@ def test_installer_does_not_retire_disable_or_reconfigure_other_extensions():
     assert not any(".retired" in line for line in commands)
     assert not any("configs routes port" in line or "configs routes enable" in line
                    for line in commands)
-    assert not any("configure_hermes.py" in line for line in commands)
+    # Hermes: only the add-if-missing mode, which never rewrites an existing entry.
+    hermes = [line for line in commands if "configure_hermes.py" in line]
+    assert hermes and all("--if-missing" in line for line in hermes)
     assert not any("forget_retired_path.py" in line for line in commands)
     assert not any("executionpolicy bypass" in line for line in commands)
     assert "check_routes_config.py" in (ROOT / "deploy/publish-extension.cmd").read_text()

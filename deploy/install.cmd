@@ -5,17 +5,19 @@ rem
 rem      \\srv-dfs\BIM\RevitMCP\install\install.cmd
 rem
 rem  Everything lands in the user's profile. No admin rights, no UAC prompt.
+rem  One installer for every starting point: a first install, a reinstall over
+rem  an earlier RevitMCP (another share, an older kit) and a repeat run.
 rem
-rem  Steps: mirror payload -> check shared Routes -> register OUR extension ->
-rem         show manual Hermes setup -> schedule updates -> add a shortcut.
+rem  Steps: check and prepare this PC (prepare_workstation.py) -> mirror payload
+rem         -> register OUR extension -> add OUR Hermes entry if it is missing
+rem         -> schedule updates -> add a shortcut.
+rem
+rem  An assistant runs it as:  cmd /c "<share>\install\install.cmd" < nul
 rem ===========================================================================
 setlocal enabledelayedexpansion
 
 set "SHARE=%~dp0.."
 set "DEST=%LOCALAPPDATA%\RevitMCP"
-set "EXTPATH=%SHARE%\ext"
-rem Exported for the PowerShell blocks below (scheduled task + shortcut).
-set "MCP_UPDATE=%SHARE%\install\update.cmd"
 
 rem We ship no interpreter: pyRevit is a hard prerequisite for every user and
 rem installs an embeddable CPython under bin\. Reusing it keeps an unsigned
@@ -23,11 +25,26 @@ rem python.exe out of the user profile entirely. find-python.cmd knows both
 rem layouts (4.8's bin\engines\, 5+'s bin\cengines\) and grades the version.
 call "%~dp0find-python.cmd"
 
+rem Started from a mapped drive (X:\06_RevitMCP_pilot\install), the extension and
+rem the update task would be registered with a letter that exists only while the
+rem drive is mapped, and the group policy, which knows the share as \\srv-dfs\...,
+rem would not recognise the install. Replace the letter by its network path; the
+rem rest of the path keeps the spelling a start from the network path gives.
+set "MCP_OPENED_AS="
+if defined MCP_PYEXE for /f "usebackq delims=" %%u in (`call "%MCP_PYEXE%" "%~dp0prepare_workstation.py" --unc "%SHARE%"`) do (
+    if /i not "%%u"=="%SHARE%" set "MCP_OPENED_AS=%SHARE%"
+    set "SHARE=%%u"
+)
+set "EXTPATH=%SHARE%\ext"
+rem Exported for the PowerShell blocks below (scheduled task + shortcut).
+set "MCP_UPDATE=%SHARE%\install\update.cmd"
+
 echo(
 echo  ==========================================================
 echo   RevitMCP -- installation
 echo  ==========================================================
 echo   share : %SHARE%
+if defined MCP_OPENED_AS echo           ^(started as %MCP_OPENED_AS%; the drive letter is replaced by its network path^)
 echo   local : %DEST%
 echo(
 
@@ -35,7 +52,8 @@ if not defined MCP_PYEXE (
     echo  ERROR: pyRevit's CPython engine was not found.
     echo  Looked for bin\cengines\CPY*\python.exe and bin\engines\CPY*\python.exe
     echo  under the usual pyRevit install paths. pyRevit is required before
-    echo  installing RevitMCP.
+    echo  installing RevitMCP. What this PC has ^(read only, for the maintainer^):
+    powershell -NoProfile -Command "foreach ($r in @($env:APPDATA, $env:LOCALAPPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData)) { if ($r) { Get-ChildItem -LiteralPath $r -Directory -Filter 'pyRevit*' -ErrorAction SilentlyContinue | ForEach-Object { '    pyRevit folder: ' + $_.FullName; Get-ChildItem -LiteralPath (Join-Path $_.FullName 'bin') -Recurse -Depth 3 -Filter python.exe -ErrorAction SilentlyContinue | ForEach-Object { '      python: ' + $_.FullName } } } }; $c = Get-Command pyrevit -ErrorAction SilentlyContinue; if ($c) { '    pyrevit on PATH: ' + $c.Source } else { '    pyrevit is not on PATH' }"
     goto :fail
 )
 
@@ -61,10 +79,37 @@ if not exist "%SHARE%\payload\VERSION" (
     goto :fail
 )
 
-rem Hermes configuration is manual. Never rewrite an existing MCP entry here.
+rem --- 1. this PC ----------------------------------------------------------
+rem Every check runs before anything changes; a STOP leaves the PC as it was.
+rem See prepare_workstation.py for what it changes and why.
+echo  [1/7] Checking this PC and preparing pyRevit...
+set "PYREVIT="
+for %%p in (
+    "%APPDATA%\pyRevit-Master\bin\pyrevit.exe"
+    "%APPDATA%\pyRevit\bin\pyrevit.exe"
+    "%PROGRAMFILES%\pyRevit-Master\bin\pyrevit.exe"
+    "%PROGRAMFILES%\pyRevit CLI\bin\pyrevit.exe"
+) do if not defined PYREVIT if exist %%p set "PYREVIT=%%~p"
+if not defined PYREVIT for /f "usebackq delims=" %%p in (`where pyrevit 2^>nul`) do if not defined PYREVIT set "PYREVIT=%%p"
 
-rem --- 1. payload ----------------------------------------------------------
-echo  [1/6] Copying the server and its dependencies...
+if not defined PYREVIT (
+    echo  ERROR: pyrevit.exe not found. Is pyRevit installed for this user?
+    echo  Never edit pyRevit_config.ini by hand -- pyRevit rewrites it on every
+    echo  Revit start and a malformed value breaks every extension.
+    goto :fail
+)
+echo        cli: !PYREVIT!
+
+set "WARNINGS="
+"%MCP_PYEXE%" "%~dp0prepare_workstation.py" --ext "%EXTPATH%" --pyrevit "!PYREVIT!"
+if errorlevel 2 (
+    set "WARNINGS=1"
+) else if errorlevel 1 (
+    goto :fail
+)
+
+rem --- 2. payload ----------------------------------------------------------
+echo  [2/7] Copying the server and its dependencies...
 call "%~dp0update.cmd"
 if errorlevel 1 goto :fail
 if not exist "%DEST%\current\app\server.py" (
@@ -86,26 +131,10 @@ if errorlevel 1 (
 )
 echo        ok, running on %MCP_ENGINE%
 
-rem --- 2. pyRevit ----------------------------------------------------------
-echo  [2/6] Configuring pyRevit...
-set "PYREVIT="
-for %%p in (
-    "%APPDATA%\pyRevit-Master\bin\pyrevit.exe"
-    "%APPDATA%\pyRevit\bin\pyrevit.exe"
-    "%PROGRAMFILES%\pyRevit-Master\bin\pyrevit.exe"
-    "%PROGRAMFILES%\pyRevit CLI\bin\pyrevit.exe"
-) do if not defined PYREVIT if exist %%p set "PYREVIT=%%~p"
-if not defined PYREVIT for /f "usebackq delims=" %%p in (`where pyrevit 2^>nul`) do if not defined PYREVIT set "PYREVIT=%%p"
+rem --- 3. pyRevit ----------------------------------------------------------
+echo  [3/7] Registering OUR extension in pyRevit...
 
-if not defined PYREVIT (
-    echo  ERROR: pyrevit.exe not found. Is pyRevit installed for this user?
-    echo  Never edit pyRevit_config.ini by hand -- pyRevit rewrites it on every
-    echo  Revit start and a malformed value breaks every extension.
-    goto :fail
-)
-echo        cli: !PYREVIT!
-
-rem Shared Routes belongs to every extension. Read settings, never rewrite them.
+rem Confirms what step 1 left: Routes enabled on 127.0.0.1 with a valid port.
 "%MCP_PYEXE%" "%~dp0check_routes_config.py"
 if errorlevel 1 goto :fail
 
@@ -135,18 +164,27 @@ rem previous version already wrote here.
 if errorlevel 1 goto :fail
 echo        OUR extension path registered and enabled; other extensions unchanged
 
-rem --- 3. Hermes -----------------------------------------------------------
-echo  [3/6] Manual MCP registration required; Hermes config was not changed.
-echo        Follow USER-GUIDE.md in Hermes UI. Do not replace another MCP entry.
-echo        Keep its command, environment and enabled state unchanged.
-echo        Use the shared Routes port reported above as OUR REVIT_PORT.
+rem --- 4. Hermes -----------------------------------------------------------
+rem Only when no entry starts OUR server.py yet: an existing entry, whatever its
+rem name, is never changed, and another project's "revit" entry is never
+rem replaced (ours then gets a spare name). The script comes from install\, the
+rem YAML library from the payload just copied.
+echo  [4/7] Registering OUR server in Hermes if it is not there yet...
+set "MCP_PORT=48884"
+for /f "usebackq delims=" %%p in (`call "%MCP_PYEXE%" "%~dp0prepare_workstation.py" --port`) do set "MCP_PORT=%%p"
+"%MCP_PYEXE%" "%~dp0configure_hermes.py" --if-missing --root "%DEST%\current" --python "%MCP_PYEXE%" --libs "%DEST%\current\install-libs" --port !MCP_PORT!
+if errorlevel 1 (
+    set "WARNINGS=1"
+    echo        WARNING: Hermes was not changed, see the message above. Close Hermes
+    echo        and run install.cmd again; if it repeats, send this window to the maintainer.
+)
 
 rem --- 4. automatic updates at logon ---------------------------------------
 rem Task Scheduler is the better trigger (it can wait for the network), but on
 rem a locked-down workstation registering a task is denied without admin --
 rem in the root folder AND in a subfolder, even at RunLevel Limited. So try it,
 rem and fall back to an autostart shortcut, which needs no special rights.
-echo  [4/6] Setting up automatic updates at logon...
+echo  [5/7] Setting up automatic updates at logon...
 set "SCHEDULED="
 schtasks /Create /TN "RevitMCP Update" /TR "cmd /c \"%MCP_UPDATE%\"" /SC ONLOGON /DELAY 0005:00 /RL LIMITED /F >nul 2>&1
 if not errorlevel 1 set "SCHEDULED=1"
@@ -157,6 +195,14 @@ if defined SCHEDULED (
     rem does not run twice per logon.
     del /q "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\RevitMCP Update.lnk" 2>nul
 ) else (
+    rem A task left by an earlier install that could not be replaced would
+    rem bring the previous share's payload back at the next logon.
+    schtasks /Query /TN "RevitMCP Update" >nul 2>&1
+    if not errorlevel 1 (
+        set "WARNINGS=1"
+        echo        WARNING: an older "RevitMCP Update" task exists and could not be replaced.
+        echo        It may bring the previous version back; ask IT to delete that task.
+    )
     echo        no rights for Task Scheduler; using the Startup folder instead
     powershell -NoProfile -Command ^
       "try {" ^
@@ -173,7 +219,7 @@ if defined SCHEDULED (
 )
 
 rem --- 5. shortcut ---------------------------------------------------------
-echo  [5/6] Adding a manual-update shortcut...
+echo  [6/7] Adding a manual-update shortcut...
 powershell -NoProfile -Command ^
   "try {" ^
   "  $dir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs';" ^
@@ -186,21 +232,21 @@ powershell -NoProfile -Command ^
   "  Write-Host '       added'" ^
   "} catch { Write-Host ('       WARNING: ' + $_.Exception.Message) }"
 
-rem --- 6. done -------------------------------------------------------------
+rem --- 7. done -------------------------------------------------------------
 set /p V=<"%DEST%\current-version.txt"
 echo(
 echo  ==========================================================
-echo   Installed. Version %V%
+echo   [7/7] Installed. Version %V%
+if defined WARNINGS echo   With WARNINGS: read every WARNING line above.
 echo  ==========================================================
 echo(
-echo   Two things left, both one-time:
+echo   Left to do:
 echo(
-echo     1. Restart Revit completely ^(not pyRevit Reload^), open a model,
-echo        then check http://127.0.0.1:PORT/genpro_revit_mcp/status/ in a browser.
-echo        Replace PORT with the shared Routes port reported above.
+echo     1. Start Revit completely ^(not pyRevit Reload^), open a model,
+echo        then check http://127.0.0.1:!MCP_PORT!/genpro_revit_mcp/status/
 echo        It should return JSON with api_name = genpro_revit_mcp.
 echo(
-echo     2. Register OUR server manually in Hermes UI, then reload its MCP tools.
+echo     2. Close Hermes and open it again, so it starts the new server.
 echo(
 echo   Updates arrive on their own from now on: they are fetched a few minutes
 echo   after you log on, and the Revit half refreshes whenever Revit restarts.

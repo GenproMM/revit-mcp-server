@@ -161,7 +161,43 @@ def yq(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def build_block(name: str, python_exe: str, entry_py: str, indent: str) -> str:
+OUR_ENTRY = "revitmcp\\current\\app\\server.py"
+FALLBACK_NAMES = ("revitmcp", "genpro-revit")
+DEFAULT_PORT = 48884
+
+
+def _normalized(text: str) -> str:
+    return text.replace("/", "\\").replace("\\\\", "\\").lower()
+
+
+def has_our_entry(text: str) -> bool:
+    """True if any uncommented line points at OUR server.py, under any entry name.
+
+    An entry made by hand in the Hermes UI may use ${LOCALAPPDATA}, a full path,
+    doubled backslashes or another name; all of them end in the same tail.
+    """
+    return any(OUR_ENTRY in _normalized(line) for line in text.split("\n")
+               if not line.lstrip().startswith("#"))
+
+
+def server_names(text: str) -> "list[str]":
+    """Names of the entries directly under mcp_servers (text level, no YAML needed)."""
+    lines = text.split("\n")
+    idx = find_mcp_servers(lines)
+    if idx == -1:
+        return []
+    indent = detect_indent(lines, idx)
+    names = []
+    for line in lines[idx + 1:region_end(lines, idx)]:
+        if not line.startswith(indent) or line[len(indent):len(indent) + 1] in (" ", "\t", "#", ""):
+            continue
+        found = re.match(r"""\s*(?:"([^"]+)"|'([^']+)'|([^:#\s][^:#]*?))\s*:""", line)
+        if found:
+            names.append(next(group for group in found.groups() if group))
+    return names
+
+
+def build_block(name: str, python_exe: str, entry_py: str, indent: str, port: "int | None" = None) -> str:
     i1 = indent
     i2 = indent * 2
     i3 = indent * 3
@@ -185,8 +221,11 @@ def build_block(name: str, python_exe: str, entry_py: str, indent: str) -> str:
         # zip-based stdlib. server.py injects sys.path itself instead.
         i3 + 'PYTHONUTF8: "1"',
         i3 + 'PYTHONIOENCODING: "utf-8"',
-        i1 + END,
     ]
+    # Only a non-default shared Routes port needs saying; the server defaults to 48884.
+    if port and port != DEFAULT_PORT:
+        lines.append(i3 + 'REVIT_PORT: "{}"'.format(int(port)))
+    lines.append(i1 + END)
     return "\n".join(lines)
 
 
@@ -224,7 +263,8 @@ def region_end(lines: "list[str]", start: int) -> int:
     return end
 
 
-def splice(text: str, name: str, python_exe: str, entry_py: str) -> "tuple[str, str]":
+def splice(text: str, name: str, python_exe: str, entry_py: str,
+           port: "int | None" = None) -> "tuple[str, str]":
     """Return (new_text, what_happened). Raises RuntimeError if a manual merge is needed."""
     lines = text.split("\n")
 
@@ -233,7 +273,7 @@ def splice(text: str, name: str, python_exe: str, entry_py: str) -> "tuple[str, 
     e = next((i for i, l in enumerate(lines) if l.strip() == END), -1)
     if b != -1 and e != -1 and e > b:
         indent = " " * (len(lines[b]) - len(lines[b].lstrip())) or "  "
-        block = build_block(name, python_exe, entry_py, indent)
+        block = build_block(name, python_exe, entry_py, indent, port)
         return "\n".join(lines[:b] + block.split("\n") + lines[e + 1:]), "updated"
     if (b == -1) != (e == -1):
         raise RuntimeError(
@@ -247,7 +287,7 @@ def splice(text: str, name: str, python_exe: str, entry_py: str) -> "tuple[str, 
         err = validate(text, name, require_absent=True)
         if err:
             raise RuntimeError(err)
-        block = build_block(name, python_exe, entry_py, "  ")
+        block = build_block(name, python_exe, entry_py, "  ", port)
         prefix = lines[:]
         while prefix and not prefix[-1].strip():
             prefix.pop()
@@ -268,7 +308,7 @@ def splice(text: str, name: str, python_exe: str, entry_py: str) -> "tuple[str, 
         raise RuntimeError(err)
 
     indent = detect_indent(lines, idx)
-    block = build_block(name, python_exe, entry_py, indent)
+    block = build_block(name, python_exe, entry_py, indent, port)
     end = region_end(lines, idx)
     return "\n".join(lines[:end] + block.split("\n") + lines[end:]), "added"
 
@@ -292,7 +332,17 @@ def main(argv: "list[str]") -> int:
     ap.add_argument("--name", default=DEFAULT_NAME, help="MCP server name (default: revit)")
     ap.add_argument("--print-only", action="store_true",
                     help="Print the block and exit without writing anything")
+    ap.add_argument("--if-missing", action="store_true",
+                    help="Installer mode: change nothing when any entry already starts OUR "
+                         "server.py; if the name is taken by another server, use a spare name")
+    ap.add_argument("--port", type=int, default=None,
+                    help="Shared pyRevit Routes port; written as REVIT_PORT only when not 48884")
+    ap.add_argument("--libs", default=None,
+                    help=r"Folder holding ruamel.yaml (payload install-libs\) when this script "
+                         r"runs from somewhere else")
     args = ap.parse_args(argv)
+    if args.libs:
+        sys.path.insert(0, os.path.abspath(args.libs))
 
     root = os.path.abspath(args.root)
     python_exe = os.path.abspath(args.python)
@@ -307,7 +357,25 @@ def main(argv: "list[str]") -> int:
     cfg = args.config or hermes_config_path()
     cfg = os.path.abspath(cfg)
 
-    block_preview = build_block(args.name, python_exe, entry_py, "  ")
+    name = args.name
+    if args.if_missing and os.path.isfile(cfg):
+        current = read_text(cfg)[0]
+        if has_our_entry(current):
+            print("Hermes already has an entry for our server in {}; not changed.".format(cfg))
+            return 0
+        taken = [item.lower() for item in server_names(current)]
+        if name.lower() in taken:
+            # Never replace another project's entry (e.g. a foreign "Revit" server).
+            spare = [item for item in FALLBACK_NAMES if item not in taken]
+            if not spare:
+                sys.stderr.write("\nHermes already has entries named {}; add ours by hand.\n"
+                                 .format(", ".join([name] + list(FALLBACK_NAMES))))
+                return 3
+            print("The name '{}' belongs to another MCP server; ours is added as '{}'."
+                  .format(name, spare[0]))
+            name = spare[0]
+
+    block_preview = build_block(name, python_exe, entry_py, "  ", args.port)
 
     if args.print_only:
         # The target path is half the answer when diagnosing "Hermes shows no
@@ -336,7 +404,7 @@ def main(argv: "list[str]") -> int:
 
     text, newline, bom = read_text(cfg)
     try:
-        new_text, action = splice(text, args.name, python_exe, entry_py)
+        new_text, action = splice(text, name, python_exe, entry_py, args.port)
     except RuntimeError as exc:
         sys.stderr.write(
             "\nRefusing to modify {}:\n  {}\n\n"
@@ -355,7 +423,7 @@ def main(argv: "list[str]") -> int:
 
     # Re-read and re-validate what we actually wrote; roll back on any doubt.
     verify, _, _ = read_text(cfg)
-    err = validate(verify, args.name, require_absent=False)
+    err = validate(verify, name, require_absent=False)
     if err:
         write_text_atomic(cfg, text, newline, bom)
         die("post-write validation failed ({}); restored from {}".format(err, backup))

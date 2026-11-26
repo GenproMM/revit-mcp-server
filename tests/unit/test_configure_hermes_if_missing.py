@@ -80,6 +80,18 @@ def test_missing_config_is_created_without_default_port(install):
     assert "  revit:" in text and "REVIT_PORT" not in text and ch.has_our_entry(text)
 
 
+def test_client_running_sees_gena_and_hermes_by_image_name():
+    gena = '"Gena.exe","4242","Console","1","180 000 K"\r\n'
+    others = '"explorer.exe","100","Console","1","90 000 K"\r\n"Revit.exe","200","Console","1","1 K"\r\n'
+    assert ch.client_running(others + gena)
+    assert ch.client_running('"hermes-agent.exe","7","Console","1","1 K"\r\n')
+    assert ch.client_running('"HERMES.EXE","7","Console","1","1 K"\r\n')
+    assert not ch.client_running(others)
+    # Only the image column counts: a name elsewhere on the line is not a client.
+    assert not ch.client_running('"genadmin.exe","8","Gena.exe","1","1 K"\r\n')
+    assert not ch.client_running("INFO: No tasks are running which match the specified criteria.\r\n")
+
+
 def test_hermes_running_blocks_only_a_needed_write(install, monkeypatch):
     run, cfg = install
     cfg.parent.mkdir()

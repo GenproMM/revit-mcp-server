@@ -36,6 +36,22 @@ if not exist "%SHARE%\payload\VERSION" (
     exit /b 0
 )
 
+rem --- this PC: pyRevit engine and Routes host -----------------------------
+rem A PC set up by an earlier kit is brought to what install.cmd leaves, without
+rem running it: the 09.17 installer neither switched Revit 2024+ from IronPython
+rem 2.7 to 342 (under 2.7 every model change is refused with 401) nor wrote
+rem host = "127.0.0.1" (without it Routes listens on every interface). An
+rem existing host is never changed. This runs before the version check, so it
+rem repeats at every logon until it has once found Revit closed. It writes its
+rem own lines to update.log and never fails the update. install.cmd has just
+rem done the same in its step 1 and says so with MCP_PREPARED.
+set "MCP_REVIT_OPEN="
+if not defined MCP_PREPARED if not defined MCP_PYEXE call :log "WARNING: pyRevit CPython not found; engine and Routes host not checked"
+if not defined MCP_PREPARED if defined MCP_PYEXE if exist "%~dp0prepare_workstation.py" (
+    "%MCP_PYEXE%" "%~dp0prepare_workstation.py" --maintain --log "%LOG%"
+    if errorlevel 3 if not errorlevel 4 set "MCP_REVIT_OPEN=1"
+)
+
 set /p REMOTE=<"%SHARE%\payload\VERSION"
 set "REMOTE=%REMOTE: =%"
 if "%REMOTE%"=="" (call :log "remote VERSION is empty; aborting" & exit /b 0)
@@ -49,6 +65,7 @@ if defined LOCAL set "LOCAL=%LOCAL: =%"
 if /i "%REMOTE%"=="%LOCAL%" (
     if exist "%DEST%\current\app\server.py" (
         call :log "already at %REMOTE%"
+        if /i "%~1"=="/interactive" call :interactive_end
         exit /b 0
     )
     call :log "version matches but install is broken; re-installing %REMOTE%"
@@ -141,13 +158,22 @@ if errorlevel 1 (
 >"%DEST%\current-version.txt" echo %REMOTE%
 call :log "now at %REMOTE%"
 
-if /i "%~1"=="/interactive" (
-    echo(
-    echo RevitMCP updated to %REMOTE%.
-    echo Restart Hermes Agent, or run /reload-mcp, to pick it up.
-    echo(
-    pause
+if /i "%~1"=="/interactive" call :interactive_end
+exit /b 0
+
+rem The Update RevitMCP shortcut: say what is left, then keep the window open.
+:interactive_end
+echo(
+echo RevitMCP is at %REMOTE%.
+if defined MCP_REVIT_OPEN (
+    echo Revit was open, so the pyRevit engine and the Routes host were not checked.
+    echo Close every Revit window and run Update RevitMCP again.
+) else (
+    echo Restart Gena ^(Hermes Agent^), or run /reload-mcp in it, then start Revit
+    echo completely ^(not pyRevit Reload^).
 )
+echo(
+pause
 exit /b 0
 
 :log

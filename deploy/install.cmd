@@ -107,6 +107,9 @@ if errorlevel 2 (
 ) else if errorlevel 1 (
     goto :fail
 )
+rem update.cmd repeats the engine and Routes host pass at every logon for PCs
+rem set up by an earlier kit; step 1 has just done it, so it skips it here.
+set "MCP_PREPARED=1"
 
 rem --- 2. payload ----------------------------------------------------------
 echo  [2/7] Copying the server and its dependencies...
@@ -169,13 +172,13 @@ rem Only when no entry starts OUR server.py yet: an existing entry, whatever its
 rem name, is never changed, and another project's "revit" entry is never
 rem replaced (ours then gets a spare name). The script comes from install\, the
 rem YAML library from the payload just copied.
-echo  [4/7] Registering OUR server in Hermes if it is not there yet...
+echo  [4/7] Registering OUR server in Gena ^(Hermes Agent^) if it is not there yet...
 set "MCP_PORT=48884"
 for /f "usebackq delims=" %%p in (`call "%MCP_PYEXE%" "%~dp0prepare_workstation.py" --port`) do set "MCP_PORT=%%p"
 "%MCP_PYEXE%" "%~dp0configure_hermes.py" --if-missing --root "%DEST%\current" --python "%MCP_PYEXE%" --libs "%DEST%\current\install-libs" --port !MCP_PORT!
 if errorlevel 1 (
     set "WARNINGS=1"
-    echo        WARNING: Hermes was not changed, see the message above. Close Hermes
+    echo        WARNING: Gena was not changed, see the message above. Close Gena ^(Gena.exe^)
     echo        and run install.cmd again; if it repeats, send this window to the maintainer.
 )
 
@@ -246,7 +249,7 @@ echo     1. Start Revit completely ^(not pyRevit Reload^), open a model,
 echo        then check http://127.0.0.1:!MCP_PORT!/genpro_revit_mcp/status/
 echo        It should return JSON with api_name = genpro_revit_mcp.
 echo(
-echo     2. Close Hermes and open it again, so it starts the new server.
+echo     2. Close Gena and open it again, so it starts the new server.
 echo(
 echo   Updates arrive on their own from now on: they are fetched a few minutes
 echo   after you log on, and the Revit half refreshes whenever Revit restarts.

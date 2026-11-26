@@ -88,9 +88,13 @@ def test_operator_instruction_survives_chat_copy_and_covers_the_engine():
     for phrase in (r"\\srv-dfs\BIM\06_RevitMCP_pilot\install\install.cmd",
                    r'cmd /c --% "\\srv-dfs\BIM\06_RevitMCP_pilot\install\install.cmd" < nul',
                    "Nothing was changed on this PC", "attach <клон> 342 <год> --allusers",
-                   "Hermes was not changed", "[7/7] Installed. Version",
+                   "Gena was not changed", "[7/7] Installed. Version",
                    r"\\srv-dfs\BIM\06_RevitMCP_pilot\diag-secret.ps1"):
         assert phrase in text
+    # The installer's own wording, which the instruction quotes, and the process it means.
+    installer = (ROOT / "deploy/install.cmd").read_text(encoding="ascii")
+    assert "WARNING: Gena was not changed" in installer
+    assert r"Programs\Gena\Gena.exe" in text
     script = (ROOT / "deploy/diag-secret.ps1").read_bytes()
     assert all(b < 0x80 for b in script) and b"*" not in script  # Windows PowerShell 5.1 reads it as ANSI
     assert b"_bridge_secret" in script and b"Get-Content" not in script  # hashes only, never the content

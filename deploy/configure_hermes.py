@@ -77,8 +77,22 @@ def hermes_config_path() -> str:
     return os.path.join(os.path.expanduser(home), "config.yaml")
 
 
+def client_running(tasklist_csv: str) -> bool:
+    """True if a ``tasklist /FO CSV /NH`` listing has Gena or Hermes running.
+
+    Users run Hermes Agent as Gena, %LOCALAPPDATA%\\Programs\\Gena\\Gena.exe, whose
+    image name does not contain "hermes"; any image named like hermes still counts.
+    Only the image name column is read.
+    """
+    for line in tasklist_csv.splitlines():
+        image = line.split(",", 1)[0].strip().strip('"').lower()
+        if image == "gena.exe" or "hermes" in image:
+            return True
+    return False
+
+
 def hermes_is_running() -> bool:
-    """True if any running process image name contains 'hermes'.
+    """True if Gena (Hermes Agent) is running.
 
     Hermes reads config.yaml at startup and may write it back from its own
     settings UI, which would clobber whatever we splice in.
@@ -91,8 +105,7 @@ def hermes_is_running() -> bool:
         )
     except Exception:
         return False  # can't tell -- don't block the install on it
-    text = out.decode("utf-8", "replace").lower()
-    return "hermes" in text
+    return client_running(out.decode("utf-8", "replace"))
 
 
 def read_text(path: str) -> "tuple[str, str, bool]":
@@ -388,9 +401,9 @@ def main(argv: "list[str]") -> int:
 
     if hermes_is_running():
         sys.stderr.write(
-            "\nHermes Agent is running. It read config.yaml at startup and may write it\n"
+            "\nGena (Hermes Agent) is running. It read config.yaml at startup and may write it\n"
             "back from its own settings UI, which would discard this change.\n"
-            "Close Hermes and re-run this installer, or paste the block below by hand:\n\n"
+            "Close Gena (Gena.exe) and re-run this installer, or paste the block below by hand:\n\n"
             "mcp_servers:\n" + block_preview + "\n\n"
         )
         return 2
@@ -429,7 +442,7 @@ def main(argv: "list[str]") -> int:
         die("post-write validation failed ({}); restored from {}".format(err, backup))
 
     print("{} {} (backup: {})".format(cfg, action, os.path.basename(backup)))
-    print("Run /reload-mcp in Hermes, or restart it, to pick up the change.")
+    print("Run /reload-mcp in Gena, or restart it, to pick up the change.")
     return 0
 
 

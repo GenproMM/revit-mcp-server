@@ -7,6 +7,7 @@ pyRevit_config.ini the way the real CLI does.
 
 import json
 import os
+import re
 
 import pytest
 
@@ -44,9 +45,24 @@ def ini_text(paths, routes="[routes]\nenabled = true\nport = 48884\n", newline="
     ('[routes]\nenabled = true\nhost = "0.0.0.0"\n', 1),
     ("[routes]\nenabled = true\nport = 99999\n", 1),
     ("", 1),
+    # An empty host is no host (pyRevit listens on 0.0.0.0): replaced, not a stop.
+    ('[routes]\nenabled = true\nhost = ""\n', 0),
+    ("[routes]\nenabled = true\nhost =\n", 0),
 ])
 def test_routes_problems(routes, stops):
     assert len(prep.routes_problems(prep.routes_state(ini_text([], routes)))) == stops
+
+
+@pytest.mark.parametrize("host_line", ['host = ""', "host =", "host = ''  "])
+def test_add_routes_host_replaces_an_empty_host_in_place(host_line):
+    text = ini_text([], "[routes]\nenabled = true\n{}\nport = 48885\n".format(host_line), "\r\n")
+    new, added = prep.add_routes_host(text)
+    assert added == 'host = "127.0.0.1" (was empty)'
+    assert '[routes]\r\nenabled = true\r\nhost = "127.0.0.1"\r\nport = 48885\r\n[foreign.extension]' in new
+    assert new.count("host") == 1 and "\n" not in new.replace("\r\n", "")
+    new, added = prep.add_routes_host(ini_text([], '[routes]\nhost = ""\n'))
+    assert added == 'host = "127.0.0.1" (was empty); port = 48884'
+    assert prep.routes_port(prep.routes_state(new)) == 48884 and new.count("host") == 1
 
 
 def test_add_routes_host_adds_host_and_missing_port_and_keeps_newlines():
@@ -155,6 +171,7 @@ def workstation(tmp_path, monkeypatch):
         pyrevit = FakePyRevit(str(cfg), rows, **fake)
         monkeypatch.setattr(prep, "run", pyrevit)
         monkeypatch.setattr(prep, "revit_running", lambda: pyrevit.revit)
+        monkeypatch.setattr(prep, "find_pyrevit", lambda: "pyrevit.exe")
         return cfg, pyrevit, local
 
     return make
@@ -228,6 +245,129 @@ def test_prepare_repeat_run_changes_nothing(workstation):
     assert prep.prepare(OWN, "pyrevit.exe", lambda _: None) == 0
     assert cfg.read_bytes() == before and pyrevit.calls == [["env"]]
     assert not list(local.rglob("*.ini"))
+
+
+# --------------------------------------------------------------------------- #
+# maintain(): update.cmd's pass on an installed PC
+# --------------------------------------------------------------------------- #
+
+def test_maintain_brings_a_0917_pc_to_what_install_leaves(workstation):
+    # The 09.17 installer switched Routes on with a port, wrote no host and never
+    # touched the engine; its extension path stays (same share, same folder).
+    cfg, pyrevit, local = workstation([OLD_MAIN, FOREIGN],
+                                      [("master", 2024, "DEFAULT (2712)", False),
+                                       ("master", 2022, "DEFAULT (2712)", False)],
+                                      routes="[routes]\nenabled = true\nport = 48884\n")
+    said = []
+    assert prep.maintain(said.append) == 0, said
+    assert ["attach", "master", "342", "2024"] in pyrevit.calls
+    assert not any(c[0] == "attach" and c[3] == "2022" for c in pyrevit.calls)
+    assert not any(c[0] in ("extensions", "configs") for c in pyrevit.calls)
+    text = cfg.read_bytes().decode("utf-8")
+    state = prep.routes_state(text)
+    assert (state["host"], state["port"]) == ("127.0.0.1", "48884")
+    assert prep.registered_paths(text) == [OLD_MAIN, FOREIGN]
+    assert len(list((local / "RevitMCP").glob("pyRevit_config.before-update-*.ini"))) == 1
+    assert not any(line.startswith("WARNING") for line in said), said
+
+
+def test_maintain_with_revit_running_looks_at_nothing(workstation):
+    cfg, pyrevit, _ = workstation([OWN], [("master", 2024, "DEFAULT (2712)", False)], revit=True)
+    before = cfg.read_bytes()
+    said = []
+    assert prep.maintain(said.append) == prep.REVIT_OPEN == 3
+    assert pyrevit.calls == [] and cfg.read_bytes() == before
+    assert len(said) == 1 and "Close every Revit window and run Update RevitMCP again" in said[0]
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.20", "localhost"])
+def test_maintain_never_changes_an_existing_host_and_says_so(workstation, host):
+    routes = '[routes]\nenabled = true\nhost = "{}"\nport = 48884\n'.format(host)
+    cfg, _, local = workstation([OWN], [("master", 2024, "IPY342 (342)", False)], routes=routes)
+    before = cfg.read_bytes()
+    said = []
+    assert prep.maintain(said.append) == 0
+    assert cfg.read_bytes() == before and not list(local.rglob("*.ini"))
+    warnings = [line for line in said if line.startswith("WARNING")]
+    assert len(warnings) == 1 and host in warnings[0] and "never changed" in warnings[0]
+
+
+def test_maintain_without_a_routes_section_switches_nothing_on(workstation):
+    cfg, _, _ = workstation([OWN], [("master", 2024, "IPY342 (342)", False)], routes="")
+    before = cfg.read_bytes()
+    said = []
+    assert prep.maintain(said.append) == 0
+    assert cfg.read_bytes() == before
+    assert any(line.startswith("WARNING") and "Routes is off" in line for line in said)
+
+
+def test_maintain_all_users_engine_without_admin_warns_and_still_adds_host(workstation):
+    cfg, pyrevit, _ = workstation([OWN], [("Unnamed-363FBF8", 2024, "DEFAULT (2712)", True)])
+    said = []
+    assert prep.maintain(said.append) == 0
+    assert not any(c[0] in ("attach", "clones") for c in pyrevit.calls)
+    assert any(line.startswith("WARNING") and "--allusers" in line for line in said)
+    assert prep.routes_state(cfg.read_bytes().decode("utf-8"))["host"] == "127.0.0.1"
+
+
+def test_maintain_without_pyrevit_still_adds_host(workstation, monkeypatch):
+    cfg, pyrevit, _ = workstation([OWN], [("master", 2024, "DEFAULT (2712)", False)])
+    monkeypatch.setattr(prep, "find_pyrevit", lambda: None)
+    said = []
+    assert prep.maintain(said.append) == 0
+    assert pyrevit.calls == []
+    assert any(line.startswith("WARNING") and "pyrevit.exe not found" in line for line in said)
+    assert prep.routes_state(cfg.read_bytes().decode("utf-8"))["host"] == "127.0.0.1"
+
+
+def test_maintain_repeat_run_changes_nothing(workstation):
+    routes = '[routes]\nenabled = true\nhost = "127.0.0.1"\nport = 48884\n'
+    cfg, pyrevit, local = workstation([OWN], [("master", 2024, "IPY342 (342)", False)], routes=routes)
+    before = cfg.read_bytes()
+    said = []
+    assert prep.maintain(said.append) == 0
+    assert cfg.read_bytes() == before and pyrevit.calls == [["env"]]
+    assert not list(local.rglob("*.ini"))
+    assert said == ["maintain: pyRevit engine and Routes host already as RevitMCP needs"]
+
+
+def test_maintain_never_fails_the_update(workstation, monkeypatch):
+    workstation([OWN], [("master", 2024, "IPY342 (342)", False)])
+
+    def broken(_text):
+        raise ValueError("garbled section")
+
+    monkeypatch.setattr(prep, "routes_state", broken)
+    said = []
+    assert prep.maintain(said.append) == 0
+    assert said[-1] == "WARNING: maintain stopped: ValueError: garbled section"
+
+
+def test_maintain_mode_prints_and_appends_to_update_log(workstation, tmp_path, capsys):
+    workstation([OWN], [("master", 2024, "IPY342 (342)", False)], revit=True)
+    log = tmp_path / "update.log"
+    log.write_bytes(b"[2026-11-26 09:00:00] already at 2026.11.01\r\n")
+    assert prep.main(["--maintain", "--log", str(log)]) == prep.REVIT_OPEN
+    lines = log.read_bytes().decode("ascii").splitlines()
+    assert len(lines) == 2 and lines[0].startswith("[2026-11-26 09:00:00]")
+    assert re.match(r"^\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\] maintain: Revit is running", lines[1])
+    assert "maintain: Revit is running" in capsys.readouterr().out
+
+
+def test_update_cmd_runs_maintain_before_the_version_check():
+    deploy = os.path.join(os.path.dirname(prep.__file__))
+    update = open(os.path.join(deploy, "update.cmd"), encoding="ascii").read()
+    install = open(os.path.join(deploy, "install.cmd"), encoding="ascii").read()
+    call = update.index('prepare_workstation.py" --maintain --log "%LOG%"')
+    # After the share check (the script sits on the share), before "already at",
+    # so it repeats at every logon even when the version is current.
+    assert update.index('if not exist "%SHARE%\\payload\\VERSION"') < call
+    assert call < update.index('call :log "already at %REMOTE%"')
+    assert "if errorlevel 3 if not errorlevel 4 set \"MCP_REVIT_OPEN=1\"" in update
+    assert "if not defined MCP_PREPARED if defined MCP_PYEXE" in update
+    # install.cmd's step 1 has just done the same, so its call of update.cmd skips it.
+    assert install.index('set "MCP_PREPARED=1"') < install.index('call "%~dp0update.cmd"')
+    assert install.index('prepare_workstation.py" --ext') < install.index('set "MCP_PREPARED=1"')
 
 
 def test_port_mode_prints_the_shared_port(workstation, capsys):

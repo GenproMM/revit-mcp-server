@@ -192,7 +192,7 @@ even at `/RL LIMITED`. Verified on the reference machine: access denied for
 So the installer falls back to a shortcut in the per-user Startup folder
 (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`), which needs no
 special rights. It launches minimised and runs `update.cmd /delayed`, which
-waits ~3 minutes so the update does not contend with everything else starting
+waits ~1 minute (as the scheduled task's own logon delay) so the update does not contend with everything else starting
 at logon and the network has time to come up.
 
 Either way `update.cmd` exits silently and changes nothing when the share is

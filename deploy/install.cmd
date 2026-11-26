@@ -189,7 +189,7 @@ rem in the root folder AND in a subfolder, even at RunLevel Limited. So try it,
 rem and fall back to an autostart shortcut, which needs no special rights.
 echo  [5/7] Setting up automatic updates at logon...
 set "SCHEDULED="
-schtasks /Create /TN "RevitMCP Update" /TR "cmd /c \"%MCP_UPDATE%\"" /SC ONLOGON /DELAY 0005:00 /RL LIMITED /F >nul 2>&1
+schtasks /Create /TN "RevitMCP Update" /TR "cmd /c \"%MCP_UPDATE%\"" /SC ONLOGON /DELAY 0001:00 /RL LIMITED /F >nul 2>&1
 if not errorlevel 1 set "SCHEDULED=1"
 
 if defined SCHEDULED (

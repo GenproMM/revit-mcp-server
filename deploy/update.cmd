@@ -29,11 +29,11 @@ exit /b %MCP_RC%
 rem The interpreter is pyRevit's own bundled CPython -- we ship no runtime.
 call "%HERE%find-python.cmd"
 
-rem /delayed: wait ~3 minutes before doing anything. Used by the autostart
+rem /delayed: wait ~1 minute before doing anything. Used by the autostart
 rem shortcut, so the update does not contend with everything else launching at
 rem logon and the network has time to come up. ping rather than timeout: it
 rem does not need an interactive console.
-if /i "%~1"=="/delayed" ping -n 181 127.0.0.1 >nul 2>&1
+if /i "%~1"=="/delayed" ping -n 61 127.0.0.1 >nul 2>&1
 
 if not exist "%DEST%" mkdir "%DEST%" 2>nul
 

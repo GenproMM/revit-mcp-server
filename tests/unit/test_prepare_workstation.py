@@ -370,6 +370,16 @@ def test_update_cmd_runs_maintain_before_the_version_check():
     assert install.index('prepare_workstation.py" --ext') < install.index('set "MCP_PREPARED=1"')
 
 
+def test_update_starts_one_minute_after_logon_on_both_triggers():
+    # Short enough that the engine and Routes host pass usually runs before the
+    # user opens Revit; the scheduled task and the Startup shortcut wait alike.
+    deploy = os.path.join(os.path.dirname(prep.__file__))
+    install = open(os.path.join(deploy, "install.cmd"), encoding="ascii").read()
+    update = open(os.path.join(deploy, "update.cmd"), encoding="ascii").read()
+    assert "/SC ONLOGON /DELAY 0001:00 " in install and "0005:00" not in install
+    assert 'if /i "%~1"=="/delayed" ping -n 61 127.0.0.1' in update  # 60 one-second gaps
+
+
 def test_port_mode_prints_the_shared_port(workstation, capsys):
     workstation([], [], routes='[routes]\nenabled = true\nhost = "127.0.0.1"\nport = 48885\n')
     assert prep.main(["--port"]) == 0

@@ -497,6 +497,13 @@ scripts\scan_envelope_tolerance.py --dir "\\<main-share>\ext\revit-mcp-server.ex
 - первые часы: сообщения пользователей с «Route does not exist» (ожидаемо в окне) и всё, что осталось после полного перезапуска;
 - `health: degraded` у пользователей — по `failed_domains` в ответе статуса;
 - застрявшие на старой версии: `update.log`, затем ярлык Update RevitMCP вручную.
+  Копия `update.log` каждого пользователя после каждого запуска `update.cmd`
+  лежит в `\\srv-dfs\BIM\06_RevitMCP\gpo\01_Journals\<КОМПЬЮТЕР>_<пользователь>_update.log`
+  (один файл, заменяется целиком; то же имя пишет `gpo-prep.ps1`). Там видны
+  строки `engine:`, `routes:` и `WARNING`, а `maintain: Revit is running` значит,
+  что переключение движка и `host` ещё не выполнялись. Для записи всем
+  пользователям RevitMCP нужны права на создание файлов и изменение своих
+  файлов в этой папке.
 
 Что просить прислать: ответ статуса целиком, `update.log`, версию pyRevit,
 `payload\ENGINE` (USER-GUIDE.md, «Что прислать сопровождающему»).

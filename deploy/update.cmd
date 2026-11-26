@@ -12,11 +12,22 @@ rem ===========================================================================
 setlocal enabledelayedexpansion
 
 set "SHARE=%~dp0.."
+set "HERE=%~dp0"
 set "DEST=%LOCALAPPDATA%\RevitMCP"
 set "LOG=%DEST%\update.log"
+set "MCP_SHARE_OK="
 
+rem Every way out of :update -- an update, "already at", an error -- returns
+rem here, so the journal on the share is refreshed after every run that reached
+rem the share. Inside :update use HERE, not %~dp0: there %0 is the label.
+call :update %*
+set "MCP_RC=!errorlevel!"
+if defined MCP_SHARE_OK call :journal
+exit /b %MCP_RC%
+
+:update
 rem The interpreter is pyRevit's own bundled CPython -- we ship no runtime.
-call "%~dp0find-python.cmd"
+call "%HERE%find-python.cmd"
 
 rem /delayed: wait ~3 minutes before doing anything. Used by the autostart
 rem shortcut, so the update does not contend with everything else launching at
@@ -35,6 +46,7 @@ if not exist "%SHARE%\payload\VERSION" (
     call :log "share unreachable or payload missing; nothing to do"
     exit /b 0
 )
+set "MCP_SHARE_OK=1"
 
 rem --- this PC: pyRevit engine and Routes host -----------------------------
 rem A PC set up by an earlier kit is brought to what install.cmd leaves, without
@@ -47,8 +59,8 @@ rem own lines to update.log and never fails the update. install.cmd has just
 rem done the same in its step 1 and says so with MCP_PREPARED.
 set "MCP_REVIT_OPEN="
 if not defined MCP_PREPARED if not defined MCP_PYEXE call :log "WARNING: pyRevit CPython not found; engine and Routes host not checked"
-if not defined MCP_PREPARED if defined MCP_PYEXE if exist "%~dp0prepare_workstation.py" (
-    "%MCP_PYEXE%" "%~dp0prepare_workstation.py" --maintain --log "%LOG%"
+if not defined MCP_PREPARED if defined MCP_PYEXE if exist "%HERE%prepare_workstation.py" (
+    "%MCP_PYEXE%" "%HERE%prepare_workstation.py" --maintain --log "%LOG%"
     if errorlevel 3 if not errorlevel 4 set "MCP_REVIT_OPEN=1"
 )
 
@@ -174,6 +186,24 @@ if defined MCP_REVIT_OPEN (
 )
 echo(
 pause
+exit /b 0
+
+rem --- journal on the share ------------------------------------------------
+rem The whole local update.log is copied OVER
+rem <share>\gpo\01_Journals\<COMPUTER>_<user>_update.log: one file per user and
+rem PC, replaced on every run, never a new one. gpo-prep.ps1 gives the same file
+rem the same name, so both refresh it. IT creates the folder with rights to
+rem create and update one's own files; a missing folder or a denied write is
+rem one line in the local log and never changes the exit code.
+:journal
+if not exist "%LOG%" exit /b 0
+set "MCP_JOURNAL_DIR=%SHARE%\gpo\01_Journals"
+if not exist "%MCP_JOURNAL_DIR%\" (
+    call :log "journal: %MCP_JOURNAL_DIR% not found; not copied"
+    exit /b 0
+)
+powershell -NoProfile -Command "try { $n = ($env:COMPUTERNAME + '_' + $env:USERNAME) -replace '[^\w.-]', '_'; Copy-Item -LiteralPath $env:LOG -Destination (Join-Path $env:MCP_JOURNAL_DIR ($n + '_update.log')) -Force -ErrorAction Stop } catch { exit 1 }" >nul 2>&1
+if errorlevel 1 call :log "WARNING: journal: could not update the file in %MCP_JOURNAL_DIR%"
 exit /b 0
 
 :log

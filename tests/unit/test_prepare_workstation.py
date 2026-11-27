@@ -140,10 +140,6 @@ class FakePyRevit:
         self.calls.append(args)
         if args == ["env"]:
             return 0, env_lines(*self.rows)
-        if args[0] == "attach":
-            self.rows = [(c, y, "IPY342 (342)" if (y == int(args[3])) else e, a)
-                         for c, y, e, a in self.rows]
-            return 0, ""
         if args[:3] == ["extensions", "paths", "forget"]:
             if self.forget_works:
                 # Like pyRevit: also drops a foreign path that is unreachable right now.
@@ -163,7 +159,6 @@ def workstation(tmp_path, monkeypatch):
     local.mkdir()
     monkeypatch.setenv("APPDATA", str(appdata))
     monkeypatch.setenv("LOCALAPPDATA", str(local))
-    monkeypatch.setattr(prep, "is_admin", lambda: False)
     cfg = appdata / "pyRevit" / "pyRevit_config.ini"
 
     def make(paths, rows, routes="[routes]\nenabled = true\n", **fake):
@@ -187,8 +182,8 @@ def test_prepare_reinstall_over_pre_pilot_version(workstation):
     assert prep.registered_paths(text) == [FOREIGN, FOREIGN_OFFLINE]
     state = prep.routes_state(text)
     assert (state["host"], state["port"]) == ("127.0.0.1", "48884")
-    assert ["attach", "master", "342", "2024"] in pyrevit.calls
-    assert not any(c[0] == "attach" and c[3] == "2022" for c in pyrevit.calls)
+    assert not any(c[0] in ("attach", "clones") for c in pyrevit.calls)
+    assert [row[2] for row in pyrevit.rows] == ["DEFAULT (2712)", "DEFAULT (2712)"]
     assert len(list((local / "RevitMCP").glob("pyRevit_config.before-install-*.ini"))) == 1
 
 
@@ -203,30 +198,14 @@ def test_prepare_stops_before_any_change(workstation):
     assert sum(line.startswith("STOP:") for line in said) == 2 and said[-1] == "Nothing was changed on this PC."
 
 
-def test_prepare_all_users_engine_without_admin_is_a_warning(workstation):
-    cfg, pyrevit, _ = workstation([OWN], [("Unnamed-363FBF8", 2024, "DEFAULT (2712)", True)])
+@pytest.mark.parametrize("engine", ["DEFAULT (2712)", "IPY342 (342)"])
+def test_prepare_keeps_all_users_attachment(workstation, engine):
+    cfg, pyrevit, _ = workstation([OWN], [("Unnamed-363FBF8", 2024, engine, True)])
     said = []
-    assert prep.prepare(OWN, "pyrevit.exe", said.append) == 2
-    assert not any(c[0] in ("attach", "clones") for c in pyrevit.calls)
-    assert any("pyrevit attach Unnamed-363FBF8 342 2024 --allusers" in line for line in said)
+    assert prep.prepare(OWN, "pyrevit.exe", said.append) == 0, said
+    assert pyrevit.calls == [["env"]]
+    assert pyrevit.rows[0][2] == engine
     assert prep.registered_paths(cfg.read_bytes().decode("utf-8")) == [OWN]
-
-
-def test_prepare_registers_unnamed_clone_before_attach_as_admin(workstation, monkeypatch):
-    _, pyrevit, _ = workstation([], [("Unnamed-363FBF8", 2024, "DEFAULT (2712)", True)])
-    monkeypatch.setattr(prep, "is_admin", lambda: True)
-    pyrevit_calls = pyrevit.calls
-
-    def clones_ok(command):
-        if command[1:3] == ["clones", "add"]:
-            pyrevit_calls.append(command[1:])
-            return 0, ""
-        return pyrevit(command)
-
-    monkeypatch.setattr(prep, "run", clones_ok)
-    assert prep.prepare(OWN, "pyrevit.exe", lambda _: None) == 0
-    assert ["clones", "add", "RevitMCP-363FBF8", "C:\\pyRevit-Master"] in pyrevit_calls
-    assert ["attach", "RevitMCP-363FBF8", "342", "2024", "--allusers"] in pyrevit_calls
 
 
 def test_prepare_stops_when_pyrevit_does_not_forget(workstation):
@@ -260,8 +239,8 @@ def test_maintain_brings_a_0917_pc_to_what_install_leaves(workstation):
                                       routes="[routes]\nenabled = true\nport = 48884\n")
     said = []
     assert prep.maintain(said.append) == 0, said
-    assert ["attach", "master", "342", "2024"] in pyrevit.calls
-    assert not any(c[0] == "attach" and c[3] == "2022" for c in pyrevit.calls)
+    assert not any(c[0] in ("attach", "clones") for c in pyrevit.calls)
+    assert [row[2] for row in pyrevit.rows] == ["DEFAULT (2712)", "DEFAULT (2712)"]
     assert not any(c[0] in ("extensions", "configs") for c in pyrevit.calls)
     text = cfg.read_bytes().decode("utf-8")
     state = prep.routes_state(text)
@@ -301,12 +280,12 @@ def test_maintain_without_a_routes_section_switches_nothing_on(workstation):
     assert any(line.startswith("WARNING") and "Routes is off" in line for line in said)
 
 
-def test_maintain_all_users_engine_without_admin_warns_and_still_adds_host(workstation):
+def test_maintain_keeps_all_users_2712_and_still_adds_host(workstation):
     cfg, pyrevit, _ = workstation([OWN], [("Unnamed-363FBF8", 2024, "DEFAULT (2712)", True)])
     said = []
     assert prep.maintain(said.append) == 0
-    assert not any(c[0] in ("attach", "clones") for c in pyrevit.calls)
-    assert any(line.startswith("WARNING") and "--allusers" in line for line in said)
+    assert pyrevit.calls == [["env"]]
+    assert not any(line.startswith("WARNING") for line in said), said
     assert prep.routes_state(cfg.read_bytes().decode("utf-8"))["host"] == "127.0.0.1"
 
 

@@ -48,15 +48,12 @@ if not exist "%SHARE%\payload\VERSION" (
 )
 set "MCP_SHARE_OK=1"
 
-rem --- this PC: pyRevit engine and Routes host -----------------------------
-rem A PC set up by an earlier kit is brought to what install.cmd leaves, without
-rem running it: the 09.17 installer neither switched Revit 2024+ from IronPython
-rem 2.7 to 342 (under 2.7 every model change is refused with 401) nor wrote
-rem host = "127.0.0.1" (without it Routes listens on every interface). An
-rem existing host is never changed. This runs before the version check, so it
-rem repeats at every logon until it has once found Revit closed. It writes its
-rem own lines to update.log and never fails the update. install.cmd has just
-rem done the same in its step 1 and says so with MCP_PREPARED.
+rem --- this PC: check pyRevit and prepare the Routes host -------------------
+rem Keep the existing engine (IPY2712 or IPY342). Bring an earlier installation
+rem to what install.cmd leaves: set host = "127.0.0.1" when omitted, since pyRevit
+rem otherwise listens on all interfaces. Never change an existing host. Run
+rem before the version check; log independently of the payload update.
+rem install.cmd has already done this when it sets MCP_PREPARED.
 set "MCP_REVIT_OPEN="
 if not defined MCP_PREPARED if not defined MCP_PYEXE call :log "WARNING: pyRevit CPython not found; engine and Routes host not checked"
 if not defined MCP_PREPARED if defined MCP_PYEXE if exist "%HERE%prepare_workstation.py" (

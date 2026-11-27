@@ -15,8 +15,7 @@ Imports nothing from pyRevit, clr or the Revit API: status.py gathers those fact
 and hands them in, so everything here is unit tested under CPython. It registers
 no routes, so startup.py's discovery reports it as a helper.
 
-Dialect: the intersection of IronPython 2.7 and 3.4. It must also run on
-IronPython 2.7, because that engine is exactly what runtime_alerts reports.
+Dialect: the intersection of IronPython 2.7 and 3.4.
 """
 
 import os
@@ -26,8 +25,8 @@ from .integrity import read_manifest
 
 PRODUCT_VERSION = "2.0.0"
 
-# The engine the extension is built and tested for (CLAUDE.md two-runtime rule).
-SUPPORTED_PYTHON_MAJOR = 3
+# pyRevit's IPY2712 and IPY342 engines (CLAUDE.md two-runtime rule).
+_SUPPORTED_VERSIONS = ("2.7", "3.4")
 
 # root -> build dict; filled on first use, never invalidated (a new build needs a
 # full Revit restart anyway, like the integrity check).
@@ -91,16 +90,13 @@ def runtime_alerts(block):
     alerts = []
     try:
         python = block.get("python") if isinstance(block, dict) else None
-        major = python.get("major") if isinstance(python, dict) else None
-        if major is not None and major != SUPPORTED_PYTHON_MAJOR:
-            alerts.append(
-                "pyRevit runs this extension on Python {} ({}); RevitMCP needs IronPython 3 "
-                "(engine IPY342). Under this engine the shared secret is not read and every "
-                "mutation is refused. Close Revit, run `pyrevit attach <clone> 342 <year>` "
-                "(clone and year from `pyrevit env`; as administrator with --allusers when "
-                "pyRevit is installed for all users) and start Revit again.".format(
-                    python.get("version"), python.get("implementation"))
-            )
+        if isinstance(python, dict) and python.get("implementation") == "ironpython":
+            version = python.get("version") or ""
+            if version and ".".join(version.split(".")[:2]) not in _SUPPORTED_VERSIONS:
+                alerts.append(
+                    "pyRevit runs this extension on IronPython {}; expected 2.7 (IPY2712) "
+                    "or 3.4 (IPY342). Check the pyRevit attachment.".format(version)
+                )
     except Exception:
         return []
     return alerts

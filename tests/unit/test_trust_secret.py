@@ -313,7 +313,7 @@ def test_trust_imports_nothing_from_revit():
                 relative.add(node.module)
             else:
                 absolute.add(node.module)
-    assert absolute == set(["hashlib", "json"])
+    assert absolute == set(["hashlib", "io", "json"])
     assert relative == set(["textutils"])
 
 
@@ -388,10 +388,21 @@ def test_secret_file_cyrillic_round_trips():
     assert trust.secret_from_bytes(b"\xef\xbb\xbf" + CYRILLIC.encode("utf-8") + b"\r\n") == CYRILLIC
 
 
-def test_secret_file_read_returns_the_token(tmp_path):
+def test_secret_file_read_uses_binary_io_not_the_ironpython2_legacy_reader(tmp_path, monkeypatch):
     path = tmp_path / "_bridge_secret"
-    path.write_bytes(b"\xef\xbb\xbf" + SECRET.encode() + b"\r\n")
-    assert trust.read_secret_file(str(path)) == SECRET
+    path.write_bytes(b"\xef\xbb\xbf" + CYRILLIC.encode("utf-8") + b"\r\n")
+
+    # IronPython 2.7's builtin open(..., 'rb').read() yields octets in str.
+    # A parser which accepts only genuine bytes must use io.open instead.
+    class LegacyFile:
+        def read(self):
+            return path.read_bytes().decode("latin-1")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(trust, "open", lambda *args: LegacyFile(), raising=False)
+    assert trust.read_secret_file(str(path)) == CYRILLIC
 
 
 def test_secret_file_missing_directory_and_unreadable_give_none(tmp_path, monkeypatch):
@@ -406,7 +417,7 @@ def test_secret_file_missing_directory_and_unreadable_give_none(tmp_path, monkey
     def refuse(*args, **kwargs):
         raise OSError("denied")
 
-    monkeypatch.setattr("builtins.open", refuse)
+    monkeypatch.setattr(trust.io, "open", refuse)
     assert trust.read_secret_file(str(path)) is None
 
 

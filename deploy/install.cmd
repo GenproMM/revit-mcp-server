@@ -107,8 +107,8 @@ if errorlevel 2 (
 ) else if errorlevel 1 (
     goto :fail
 )
-rem update.cmd repeats the engine and Routes host pass at every logon for PCs
-rem set up by an earlier kit; step 1 has just done it, so it skips it here.
+rem update.cmd checks the current engine and Routes host at every logon.
+rem Step 1 has just done this without changing the engine, so skip it here.
 set "MCP_PREPARED=1"
 
 rem --- 2. payload ----------------------------------------------------------

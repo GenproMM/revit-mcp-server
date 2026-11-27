@@ -92,7 +92,7 @@ ASCII, без пробелов, **вне любого git-репозитория
 Одна сессия cmd, все команды подряд:
 
 ```bat
-chcp 65001
+chcp 866
 set "MCP_SHARE_ROOT=\\srv-dfs\BIM\06_RevitMCP_pilot"
 pushd "\\srv-dfs\BIM\06_RevitMCP\revit-mcp-server"
 git fetch --tags
@@ -229,7 +229,7 @@ popd
 
 | Шаг | Ожидаемо |
 |---|---|
-| `[1/7]` | без строк `STOP`. Возможные строки: `engine: … -> pyrevit attach … 342 …`, `extension: earlier RevitMCP path … -> forget`, `routes: added host = "127.0.0.1"` |
+| `[1/7]` | без строк `STOP`. Возможные строки: `extension: earlier RevitMCP path … -> forget`, `routes: added host = "127.0.0.1"`. Движок не меняется. |
 | `[2/7]` | `ok, running on CPY3123` (или другой движок из `payload\ENGINE`) |
 | `[3/7]` | `Shared Routes confirmed: 127.0.0.1:<порт>`; строка `OUR extension path registered and enabled; other extensions unchanged` |
 | `[4/7]` | `Hermes already has an entry for our server …` или `… added` / `Created …`. При чужой записи `revit` наша добавляется под именем `revitmcp` |
@@ -240,22 +240,22 @@ popd
 `Nothing was changed on this PC`), ничего не меняя, если: запущен Revit; Routes
 выключен или его `host` не `127.0.0.1`; есть локальная одноимённая папка
 расширения; pyRevit не подключён к Revit 2024+ или у него неизвестный движок.
-Без остановки он сам переключает IronPython 2.7 на 342 у Revit 2024+, снимает
-пути прежних установок RevitMCP (чужие пути возвращает, если pyRevit их
-выбросил) и добавляет `host = "127.0.0.1"`. Движок pyRevit, установленного для
-всех пользователей, без прав администратора не переключается: это `WARNING`,
-его переключает компьютерная часть ГПО при перезагрузке.
+Без остановки он снимает пути прежних установок RevitMCP (чужие пути
+возвращает, если pyRevit их выбросил) и добавляет `host = "127.0.0.1"` при
+отсутствии `host`. IPY2712 и IPY342 принимаются без переключения, в том числе
+для подключения AllUsers. Компьютерная GPO для смены движка не нужна;
+ранее настроенный сценарий `-EngineOnly` может по-прежнему менять его отдельно.
 
 Запись в Гене (Hermes Agent) создаётся, только если ни одна запись не запускает
 наш `server.py`; существующая запись не меняется. Если Гена была открыта
 (процесс `Gena.exe`), запись не создаётся (`WARNING: Gena was not changed`):
 закрыть Гену и запустить `install.cmd` ещё раз.
 
-Переключение движка и `host` повторяет и `update.cmd` (`prepare_workstation.py
---maintain`) при каждом входе и из ярлыка Update RevitMCP, если Revit закрыт.
-Поэтому ПК с установкой 09.17 получают их с публикацией 2.0.0 без `install.cmd`.
-Заданный `host` не меняется; это и все сбои шага — строки `WARNING` в
-`%LOCALAPPDATA%\RevitMCP\update.log`, обновление при этом не падает.
+Проверку движка и добавление отсутствующего `host` повторяет `update.cmd`
+(`prepare_workstation.py --maintain`) при входе и из ярлыка Update RevitMCP,
+если Revit закрыт. Сам движок и уже заданный `host` не меняются. Проблемы
+этого шага — строки `WARNING` в `%LOCALAPPDATA%\RevitMCP\update.log`;
+обновление файлов при этом не останавливается.
 
 ---
 
@@ -364,7 +364,7 @@ popd
    проверялось вживую**. Поэтому публикуйте вне рабочего времени или объявите
    окно, и скажите пользователям делать порядок: **закрыть Revit → Update
    RevitMCP → перезапуск Гены → запуск Revit**. Revit закрывают до ярлыка: при
-   открытом Revit `update.cmd` пропускает переключение движка и `host`.
+   открытом Revit `update.cmd` пропускает проверку движка и настройку `host`.
 
 3. Убедитесь, что `MCP_SHARE_ROOT` **не задан** (в новой сессии cmd) или задан
    на основной share, и что строка `to  :` в выводе будет `…\06_RevitMCP\ext\…`.
@@ -372,7 +372,7 @@ popd
 ### 6.2. Публикация
 
 ```bat
-chcp 65001
+chcp 866
 pushd "\\srv-dfs\BIM\06_RevitMCP\revit-mcp-server"
 git fetch --tags
 git tag -a release/R1 -m "R1" release/R1-rc1^{commit}
@@ -501,7 +501,7 @@ scripts\scan_envelope_tolerance.py --dir "\\<main-share>\ext\revit-mcp-server.ex
   лежит в `\\srv-dfs\BIM\06_RevitMCP\gpo\01_Journals\<КОМПЬЮТЕР>_<пользователь>_update.log`
   (один файл, заменяется целиком; то же имя пишет `gpo-prep.ps1`). Там видны
   строки `engine:`, `routes:` и `WARNING`, а `maintain: Revit is running` значит,
-  что переключение движка и `host` ещё не выполнялись. Для записи всем
+  что проверка движка и настройка `host` пропущены. Для записи всем
   пользователям RevitMCP нужны права на создание файлов и изменение своих
   файлов в этой папке.
 
@@ -545,7 +545,7 @@ echo <старая>>"%LOCALAPPDATA%\RevitMCP\current-version.txt"
 
 | Симптом | Что делать |
 |---|---|
-| `Published`, но `dir` пуст или список короткий | `MCP_SHARE_ROOT` ASCII? `chcp 65001` в той же сессии? Смотри SETUP-RUNBOOK.md, раздел 10 |
+| `Published`, но `dir` пуст или список короткий | `MCP_SHARE_ROOT` ASCII? `chcp 866` в той же сессии? Смотри SETUP-RUNBOOK.md, раздел 10 |
 | В списке `ext\…` нет `_manifest.json` | `make_manifest.py` упал: обычно непривязанный `.py` в `revit_mcp/` (закоммитьте или удалите) или сбой `git ls-files`. После падения `ext\` пустой, перезапустите скрипт |
 | `ERROR: could not stage the shared secret` | файл секрета повреждён (пустой, с BOM, не ASCII): сообщение называет путь и дефект, но не значение. Исправьте файл или удалите его, чтобы создался новый (это ротация: придётся пересобрать обе половины и перезапустить Revit у всех, см. `config.cmd`) |
 | `SECRET=failed` в гейте | `ext` и `app` содержат разные секреты: опубликуйте обе половины из одного `MCP_SECRET_FILE` |

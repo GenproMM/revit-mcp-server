@@ -206,6 +206,11 @@ _PURE_WHEN_NOT_ON_MODULE = {"replace", "rename"}
 _MODULES = {"os", "shutil", "pathlib"}
 
 
+def _is_open(func):
+    return ((isinstance(func, ast.Name) and func.id == "open")
+            or (isinstance(func, ast.Attribute) and func.attr == "open"))
+
+
 def _violations(tree):
     found = []
     for node in ast.walk(tree):
@@ -222,7 +227,7 @@ def _violations(tree):
         if not isinstance(node, ast.Call):
             continue
         func = node.func
-        if isinstance(func, ast.Name) and func.id == "open":
+        if _is_open(func):
             mode = None
             if len(node.args) > 1:
                 mode = node.args[1]
@@ -253,6 +258,8 @@ def test_never_writes_ast_scan_detects_a_planted_violation():
         "open(p, 'w')",
         "open(p)",
         "open(p, mode='ab')",
+        "io.open(p, 'w')",
+        "io.open(p, mode='ab')",
         "handle.write(b'x')",
         "os.remove(p)",
         "os.replace(a, b)",
@@ -262,15 +269,14 @@ def test_never_writes_ast_scan_detects_a_planted_violation():
     ]
     for source in samples:
         assert _violations(ast.parse(source)), source
-    assert _violations(ast.parse("open(p, 'rb')\ndata.replace(b'a', b'b')")) == []
+    assert _violations(ast.parse("open(p, 'rb')\nio.open(p, 'rb')\ndata.replace(b'a', b'b')")) == []
 
 
 def test_never_writes_open_modes_are_literal_rb():
     """Every open() in the two modules is rb, and there is at least one of each."""
     for name in ("trust.py", "integrity.py"):
         opens = [n for n in ast.walk(_read_ast(name))
-                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-                 and n.func.id == "open"]
+                 if isinstance(n, ast.Call) and _is_open(n.func)]
         assert opens, name
         assert all(n.args[1].value == "rb" for n in opens), name
 

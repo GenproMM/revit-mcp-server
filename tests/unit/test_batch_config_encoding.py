@@ -87,7 +87,7 @@ def test_operator_instruction_survives_chat_copy_and_covers_the_engine():
     assert "*" not in text
     for phrase in (r"\\srv-dfs\BIM\06_RevitMCP_pilot\install\install.cmd",
                    r'cmd /c --% "\\srv-dfs\BIM\06_RevitMCP_pilot\install\install.cmd" < nul',
-                   "Nothing was changed on this PC", "attach <клон> 342 <год> --allusers",
+                   "Nothing was changed on this PC", "IPY2712 или IPY342, не меняя его",
                    "Gena was not changed", "[7/7] Installed. Version",
                    r"\\srv-dfs\BIM\06_RevitMCP_pilot\diag-secret.ps1"):
         assert phrase in text

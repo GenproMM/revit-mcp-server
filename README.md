@@ -351,7 +351,7 @@ Two runtimes communicate over HTTP:
 | Component | Runtime | Location | Purpose |
 |-----------|---------|----------|---------|
 | `main.py` + `bridge.py` + `tools/` | Python 3.11+ (CPython) | Your machine | MCP protocol, tool definitions |
-| `startup.py` + `revit_mcp/` | IronPython 2.7 (inside Revit) | Revit process | pyRevit route handlers, Revit API |
+| `startup.py` + `revit_mcp/` | IronPython 2.7 or 3.4 (inside Revit) | Revit process | pyRevit route handlers, Revit API |
 
 ## Multi-Version Revit Support
 
@@ -379,7 +379,7 @@ All tools accept **millimeters (mm)**. The server converts to Revit's internal f
 Adding a new tool takes 2 files. Registration is by convention — there is no list to
 append to, so a forgotten registration line is no longer possible:
 
-1. **Route handler** in `revit_mcp/<domain>.py` (IronPython 2.7), exposing
+1. **Route handler** in `revit_mcp/<domain>.py` (IronPython 2.7 and 3.4 compatible), exposing
    `register_<domain>_routes(api)`
 2. **Tool definition** in `tools/<domain>_tools.py` (Python 3.11+), exposing
    `register_<domain>_tools(mcp, revit_get, revit_post, revit_image=None)`

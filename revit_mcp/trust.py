@@ -21,6 +21,7 @@ here, and this module never logs.
 """
 
 import hashlib
+import io
 import json
 
 from .textutils import _BYTES_TYPE, _TEXT_TYPE, parse_request_data
@@ -89,7 +90,8 @@ def clean_body(raw, payload):
     Runtime types come from the textutils aliases, never from a ``unicode`` probe.
     """
     if isinstance(raw, _BYTES_TYPE):
-        return json.dumps(payload).encode("utf-8")
+        # IPY2712's str.encode returns an octet string, not its bytes type.
+        return bytes(json.dumps(payload).encode("utf-8"))
     if isinstance(raw, _TEXT_TYPE):
         return json.dumps(payload)
     return payload
@@ -302,7 +304,9 @@ def read_secret_file(path):
     directory path gives None, which check_secret reads as "server_not_configured".
     """
     try:
-        handle = open(path, "rb")
+        # Unlike the builtin open() on IPY2712, io.open() returns actual bytes
+        # in binary mode. Keep the decoder strict, the same as on the bridge.
+        handle = io.open(path, "rb")
     except (IOError, OSError, TypeError, ValueError):
         return None
     try:

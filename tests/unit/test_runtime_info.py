@@ -58,10 +58,9 @@ def test_extension_build_without_a_manifest_has_no_commit(tmp_path):
         "path": str(tmp_path), "commit": None, "built_at": None}
 
 
-def test_ironpython_2_engine_raises_an_alert_and_python_3_does_not():
+def test_both_supported_ironpython_engines_raise_no_alert():
     ipy27 = _runtime(python={"implementation": "ironpython", "version": "2.7.12", "major": 2})
-    alerts = runtime_info.runtime_alerts(ipy27)
-    assert len(alerts) == 1 and "IPY342" in alerts[0] and "2.7.12" in alerts[0]
+    assert runtime_info.runtime_alerts(ipy27) == []
     assert runtime_info.runtime_alerts(_runtime()) == []
     assert runtime_info.runtime_alerts(None) == []
 
@@ -79,15 +78,20 @@ def test_status_route_reports_the_runtime_block(monkeypatch):
     assert body["health"] == "healthy"
 
 
-def test_status_route_degrades_health_on_an_unsupported_engine(monkeypatch):
+def test_status_route_accepts_2712_and_degrades_health_on_an_unsupported_engine(monkeypatch):
     handler, security = load_status(monkeypatch)
     # status.py imports runtime_info lazily from the same synthetic package as security.
     module = importlib.import_module(security.__name__.rpartition(".")[0] + ".runtime_info")
     monkeypatch.setattr(module, "python_info",
                         lambda: {"implementation": "ironpython", "version": "2.7.12", "major": 2})
     status, body = handler()
-    assert body["health"] == "degraded"
-    assert body["runtime_alerts"] and "IPY342" in body["runtime_alerts"][0]
+    assert status == 200 and body["health"] == "healthy"
+    assert "runtime_alerts" not in body
+    monkeypatch.setattr(module, "python_info",
+                        lambda: {"implementation": "ironpython", "version": "3.0.0", "major": 3})
+    status, body = handler()
+    assert status == 200 and body["health"] == "degraded"
+    assert body["runtime_alerts"] and "3.0.0" in body["runtime_alerts"][0]
 
 
 def test_version_lines_name_both_halves():

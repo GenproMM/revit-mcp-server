@@ -13,7 +13,7 @@
 Один установщик на все случаи: первая установка, ПК с допилотной версией
 (06_RevitMCP), ПК с первым пилотом, повторный запуск. Он сам определяет
 состояние ПК и сам делает то, что раньше выполнялось вручную по шагам:
-- переключает движок pyRevit для Revit 2024+ с IronPython 2.7 на 342;
+- проверяет движок pyRevit для Revit 2024+: IPY2712 или IPY342, не меняя его;
 - снимает регистрацию прежних путей RevitMCP; чужие расширения не трогает,
   а чужой путь, выброшенный pyRevit, возвращает;
 - добавляет host = "127.0.0.1" в общий Routes, если host не задан;
@@ -21,7 +21,7 @@
 - создаёт запись нашего сервера в Гене (Hermes Agent), если её ещё нет;
 - настраивает автообновление и ярлык Update RevitMCP.
 Автообновление (при входе в Windows и ярлык Update RevitMCP) при закрытом
-Revit повторяет два шага: движок 342 для Revit 2024+ и host = "127.0.0.1",
+Revit проверяет движок без переключения и добавляет host = "127.0.0.1",
 если host не задан. Поэтому ПК с версией 09.17 install.cmd не нужен.
 Заданный host автообновление не меняет, а пишет WARNING в update.log.
 Сначала установщик всё проверяет. Если есть причина остановиться (строка
@@ -80,7 +80,7 @@ STOP), он ничего не меняет на ПК.
      MCP server: RevitMCP 2.0.0, build <строка из payload\VERSION>, ...
      Revit extension: RevitMCP 2.0.0, build ..., loaded from
        \\srv-dfs\BIM\06_RevitMCP_pilot\...
-     Revit side: pyRevit ..., engine IPY342 (ironpython 3.4.2), ...
+     Revit side: pyRevit ..., engine IPY2712 или IPY342, ...
      Shared secret: both halves hold the same secret ...
    "Versions DIFFER", "reports no version" или "build development
    checkout" — закрыть ВСЕ окна Revit, запустить ярлык Update RevitMCP из
@@ -94,8 +94,8 @@ STOP), он ничего не меняет на ПК.
      powershell -NoProfile -ExecutionPolicy Bypass -File "\\srv-dfs\BIM\06_RevitMCP_pilot\diag-secret.ps1"
 
    Пользователю показать ВЕСЬ вывод. Как читать:
-   - у Revit 2024+ движок (2712) — закрыть Revit и запустить install.cmd
-     ещё раз (раздел 1); если это WARNING "for all users" — раздел 3;
+   - (2712) и (342) допустимы. Если статус всё ещё требует IPY342,
+     сверить сборку расширения: загружена версия без исправления;
    - readable, same as payload: True — закрыть ВСЕ окна Revit, запустить
      Revit заново и повторить пункты 1–2;
    - extension secret MISSING или NOT readable, same as payload: False,
@@ -120,11 +120,6 @@ STOP — ПК не изменён ("Nothing was changed on this PC"):
 - "did not unregister" — передать вывод; pyRevit_config.ini не править.
 
 WARNING — установка выполнена, но:
-- "IronPython 2.7 for all users; an administrator has to run: pyrevit
-  attach <клон> 342 <год> --allusers" — pyRevit установлен для всех
-  пользователей; его движок переключает компьютерная часть ГПО RevitMCP
-  при перезагрузке ПК, либо IT этой командой от администратора (Revit
-  закрыт). До этого изменения модели отвечают 401.
 - "Gena was not changed" — обычно был запущен Gena.exe. Закрыть Гену и
   запустить install.cmd ещё раз; повторный запуск безопасен.
 - "no automatic updates" или "older RevitMCP Update task" — обновления

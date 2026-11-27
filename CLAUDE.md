@@ -10,14 +10,14 @@ communicate over local HTTP. Mixing their idioms is the single most common way t
 | Side | Files | Runtime | Rules |
 |------|-------|---------|-------|
 | MCP server | `main.py`, `bridge.py`, `tools/`, `tests/` | CPython ≥3.11 (dev pin 3.13) | async/await, f-strings, `list[str]`, type hints |
-| Revit extension | `startup.py`, `revit_mcp/` | IronPython **3** inside pyRevit/Revit | `"{}".format(x)`, **no** f-strings, no `async`, no `pathlib`, no modern typing |
+| Revit extension | `startup.py`, `revit_mcp/` | IronPython **2.7 or 3.4** inside pyRevit/Revit | `"{}".format(x)`, **no** f-strings, no `async`, no `pathlib`, no modern typing |
 
-The Revit half ran under IronPython 2.7 until 2026-09-07; pyRevit now attaches
-IronPython 3 (engine `IPY342`), and the fleet is standardised on it. Write for the
-**intersection** of the two, not for Python 3: IronPython 3.4 sits at the Python 3.4
-language level, so f-strings (3.6+) are still a `SyntaxError` at extension load, and
-`scripts/conventions.py` still rejects them. What actually changed is import
-semantics — see below.
+Keep the Revit half compatible with both pyRevit engines, `IPY2712` and
+`IPY342`. Write for their intersection, not for modern Python 3: f-strings
+(3.6+) are a `SyntaxError` at extension load, and `scripts/conventions.py`
+rejects them. Keep `io.open(..., "rb")` for the shared-secret file: the builtin
+binary `open` on IPY2712 returns `str`, not `bytes`. Compatibility must not relax
+secret, integrity or permit enforcement.
 
 Both halves keep an encoding cookie on line 1 (`# -*- coding: utf-8 -*-` / `UTF-8`) — IronPython needs it.
 
@@ -267,8 +267,8 @@ parameter including `ctx`. `check_clashes` in `tools/clash_tools.py` is the refe
   2026-09-08: both type aliases collapsed onto `str`, no real `bytes` matched, and every POST
   route answered 500 (`'bytes' object has no attribute 'get'`) while the CPython unit suite
   stayed green, because CPython has no `unicode` and so took the correct branch. Use
-  `if bytes is str:` — true only on Python 2. `scripts/conventions.py` accepts either guard
-  and prefers this one.
+  `sys.version_info` to identify the runtime. `if bytes is str:` tests the type layout,
+  not the major version: it is false even on IPY2712.
 - Two Revit instances can **both** bind `127.0.0.1:48884` — pyRevit's routes server sets no
   exclusive-address flag, so nothing fails loudly and requests land on whichever process the
   OS picks. Open a model in one and the other answers `No active Revit document`. Check

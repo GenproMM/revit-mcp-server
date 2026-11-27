@@ -9,16 +9,16 @@ modules keep using the familiar `from utils import sanitize_string`.
 
 It registers no routes. startup.py's discovery classifies it as a helper.
 
-The runtime aliases below are what let one definition serve both halves:
-under IronPython 2.7 text is `unicode` and bytes are `str`; under CPython 3
-text is `str` and bytes are `bytes`. Behaviour on the Revit side is unchanged.
+The supported IronPython engines both expose distinct str and bytes types.
+IPY2712 also uses str for the raw octets returned by its legacy file and HTTP
+readers; decode those only at the input boundary, not for arbitrary text.
 """
 
 import json
 import logging
 
-# `bytes is str` is the discriminator, and the probe has to be this one: it is
-# true only on Python 2, where the two really are one type.
+# Keep text and binary strings separate on both supported IronPython engines.
+# `bytes is str` describes a type layout, not the Python major version.
 #
 # Testing `unicode` for a NameError instead -- the obvious version, and what
 # this module did until 2026-09-07 -- reports the wrong runtime inside pyRevit.
@@ -29,10 +29,10 @@ import logging
 # attribute 'get'), while sanitize_string() stringified byte text into a
 # literal "b'...'". Verified live in the routes engine, where the same probe
 # that returns bytes-is-not-str also reports unicode as present.
-if bytes is str:  # IronPython 2.7 / Python 2
+if bytes is str:  # Python 2 interpreters with CPython's type layout
     _TEXT_TYPE = unicode  # noqa: F821 - defined only on Python 2
     _BYTES_TYPE = str
-else:  # IronPython 3 / CPython 3
+else:  # Both supported IronPython engines and CPython 3
     _TEXT_TYPE = str
     _BYTES_TYPE = bytes
 
@@ -246,7 +246,7 @@ def parse_request_data(data):
     shapes to accept, and all three are real:
 
       bytes  what pyRevit passes through on IronPython 3
-      str    the same on IronPython 2.7, where bytes and str are one type
+      str    the same on IronPython 2.7; the bridge escapes non-ASCII in JSON
       dict   a client that still sends application/json, on an engine where
              pyRevit's own parse works (IronPython 2.7, or a fixed pyRevit)
 

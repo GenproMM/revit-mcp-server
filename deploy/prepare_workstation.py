@@ -14,11 +14,8 @@ is one, NOTHING is changed and the exit code is 1. The second pass changes, in
 this order (the pyRevit CLI rewrites pyRevit_config.ini, so the hand-made edit of
 the file comes last, on a fresh read):
 
-  1. Engine. Every Revit 2024+ attachment on IronPython 2.7 -> 342. Under 2.7 the
-     extension loads but never reads the shared secret, so every model change is
-     refused with 401. Revit 2020-2023 is left alone. An attachment "for all
-     users" needs an administrator; without one it is a warning, and the
-     computer part of the RevitMCP group policy switches it at the next restart.
+  1. Engine is checked, never changed. Revit 2024+ can use IPY2712 or IPY342,
+     for a per-user or an AllUsers attachment. Revit 2020-2023 is left alone.
   2. Extension paths. Every registered path of an earlier RevitMCP (another
      share, an older kit, or this kit written differently) is forgotten with its
      exact stored spelling: for a network path pyRevit's forget removes only an
@@ -34,8 +31,7 @@ Exit codes: 0 ready, 1 stopped, 2 ready with warnings.
 
 --maintain is update.cmd's pass, at every logon and from the Update RevitMCP
 shortcut. It repeats steps 1 and 3 on a PC that is already installed, so a PC set
-up by an earlier kit (the 09.17 installer neither switched the engine nor wrote a
-host) gets there without install.cmd. It never stops anything: with Revit running
+up by an earlier kit that did not write a host gets there without install.cmd. It never stops anything: with Revit running
 it looks at nothing and exits 3, otherwise it exits 0; every problem is a WARNING
 line in update.log and the PC is left as it was.
 """
@@ -82,14 +78,6 @@ def run(command):
 def revit_running():
     code, out = run(["tasklist", "/FI", "IMAGENAME eq Revit.exe", "/FO", "CSV", "/NH"])
     return code == 0 and '"revit.exe"' in out.lower()
-
-
-def is_admin():
-    try:
-        import ctypes
-        return bool(ctypes.windll.shell32.IsUserAnAdmin())
-    except Exception:
-        return False
 
 
 def find_pyrevit():
@@ -313,49 +301,7 @@ def engine_problems(rows):
                 "into. Install pyRevit for this Revit first.".format(MIN_REVIT_YEAR)]
     return ["{}: unknown pyRevit engine; expected 342 or 2712. Ask the maintainer."
             .format(label(row)) for row in current
-            if row["number"] != "342" and not row["number"].startswith("27")]
-
-
-def switch_engines(pyrevit, rows, admin, say, warn):
-    """Attach IronPython 3 (342) wherever Revit 2024+ still runs 2.7."""
-    tried = False
-    for row in rows:
-        if row["year"] < MIN_REVIT_YEAR or not row["number"].startswith("27"):
-            continue
-        command = ["attach", row["clone"], "342", str(row["year"])]
-        if row["all_users"]:
-            command.append("--allusers")
-        if row["all_users"] and not admin:
-            warn("{} is IronPython 2.7 for all users; an administrator has to run: pyrevit {} "
-                 "(the computer part of the RevitMCP group policy does it at the next restart). "
-                 "Until then model changes are refused with 401.".format(label(row), " ".join(command)))
-            continue
-        if row["clone"].startswith("Unnamed-"):
-            # attach accepts only a clone registered for the running account.
-            if not row["path"]:
-                warn("{}: clone {} has no Path in pyrevit env; engine not switched"
-                     .format(label(row), row["clone"]))
-                continue
-            name = "RevitMCP-" + row["clone"][len("Unnamed-"):]
-            code, out = run([pyrevit, "clones", "add", name, row["path"]])
-            if code != 0:
-                warn("pyrevit clones add {} failed (exit {}): {}".format(name, code, out.strip()))
-                continue
-            command[1] = name
-        code, out = run([pyrevit] + command)
-        tried = True
-        if code != 0:
-            warn("pyrevit {} failed (exit {}): {}".format(" ".join(command), code, out.strip()))
-        else:
-            say("engine: {} -> pyrevit {}".format(label(row), " ".join(command)))
-    if not tried:
-        return
-    code, out = run([pyrevit, "env"])
-    left = [row for row in parse_attachments(out)[0] if row["year"] >= MIN_REVIT_YEAR
-            and row["number"].startswith("27") and not (row["all_users"] and not admin)]
-    if code != 0 or left:
-        warn("still IronPython 2.7 for {}; model changes will be refused with 401"
-             .format(", ".join(label(row) for row in left) or "an unknown attachment"))
+            if row["number"] not in ("2712", "342")]
 
 
 # --------------------------------------------------------------------------- #
@@ -405,8 +351,6 @@ def prepare(own_ext, pyrevit, say=print):
         say("Nothing was changed on this PC.")
         return 1
 
-    switch_engines(pyrevit, rows, is_admin(), say, warn)
-
     if forget:
         before = registered_paths(read_config(cfg)[1])
         for path in forget:
@@ -432,10 +376,10 @@ def prepare(own_ext, pyrevit, say=print):
 
 
 def maintain(say=print):
-    """update.cmd's pass: steps 1 and 3 of prepare() on an installed PC, never a stop.
+    """Check the engine and prepare the Routes host on an installed PC, never a stop.
 
     Returns REVIT_OPEN when Revit is running (nothing is looked at, so a running
-    Revit never sees its engine or its Routes settings change underneath it), else 0.
+    Revit never sees its Routes settings change underneath it), else 0.
     """
     if revit_running():
         say("maintain: Revit is running, so the pyRevit engine and the Routes host were not "
@@ -469,7 +413,6 @@ def maintain(say=print):
                     note("engine: cannot read line, skipped: " + line)
                 for message in engine_problems(rows):
                     warn(message)
-                switch_engines(pyrevit, rows, is_admin(), note, warn)
         # The pyRevit CLI rewrites pyRevit_config.ini, so the hand edit reads it afresh, last.
         state = routes_state(read_config(cfg)[1])
         for message in routes_problems(state):
@@ -512,7 +455,7 @@ def main(argv):
     parser.add_argument("--unc", metavar="PATH",
                         help="print PATH with a mapped drive letter replaced by its network path")
     parser.add_argument("--maintain", action="store_true",
-                        help="update.cmd: switch the engine and add the Routes host on an installed PC")
+                        help="update.cmd: check the engine and add the Routes host on an installed PC")
     parser.add_argument("--log", help="with --maintain: also append every line to this file")
     args = parser.parse_args(argv)
     if args.maintain:
